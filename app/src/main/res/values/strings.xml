@@ -1,8 +1,7 @@
 <resources>
     <string name="app_name">Shivam Yadi</string>
     <string name="brand_wordmark">SHIVAM YADI</string>
-    <string name="opening_subtitle_hi">बोलो और वेंडर ऑर्डर बनाओ</string>
-    <string name="opening_subtitle_en">Shared Voice Vendor Order Manager</string>
+    <string name="opening_subtitle_hi">બોલો અને વેન્ડર ઓર્ડર બનાવો</string>
     <string name="sign_in_with_google">Sign in with Google</string>
     <string name="tab_orders">Orders / ऑर्डर</string>
     <string name="tab_mappings">Brands / ब्रांड</string>

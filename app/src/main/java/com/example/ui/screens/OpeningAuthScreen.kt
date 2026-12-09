@@ -40,11 +40,20 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -97,6 +106,28 @@ fun OpeningAuthScreen(
         )
     }
 
+    val shineTransition = rememberInfiniteTransition(label = "brandShine")
+    val shineShift by shineTransition.animateFloat(
+        initialValue = -900f,
+        targetValue = 1400f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 4200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "shineShift"
+    )
+    val brandShineBrush = Brush.linearGradient(
+        colors = listOf(
+            Color(0xFF8A949E),
+            Color(0xFFE7EDF3),
+            Color(0xFFFFFFFF),
+            Color(0xFFB9C6D2),
+            Color(0xFF8A949E)
+        ),
+        start = Offset(shineShift, 0f),
+        end = Offset(shineShift + 420f, 220f)
+    )
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -110,6 +141,26 @@ fun OpeningAuthScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .align(Alignment.TopCenter)
+        )
+        // Soft metallic highlight sweep over the SHIVAM logo area (left -> right)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(420.dp)
+                .align(Alignment.TopCenter)
+                .background(
+                    Brush.linearGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            Color.White.copy(alpha = 0.00f),
+                            Color.White.copy(alpha = 0.10f),
+                            Color.White.copy(alpha = 0.00f),
+                            Color.Transparent
+                        ),
+                        start = Offset(shineShift - 220f, 0f),
+                        end = Offset(shineShift + 220f, 520f)
+                    )
+                )
         )
 
         // Smooth atmospheric vignette at bottom so CTA & copy remain crisp and legible
@@ -148,6 +199,22 @@ fun OpeningAuthScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
+                        text = "SHIVAM",
+                        style = MaterialTheme.typography.displaySmall.copy(
+                            letterSpacing = 5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            brush = brandShineBrush,
+                            shadow = Shadow(
+                                color = Color.White.copy(alpha = 0.18f),
+                                blurRadius = 18f
+                            )
+                        ),
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Text(
                         text = "Y A D I",
                         style = MaterialTheme.typography.headlineMedium.copy(
                             letterSpacing = 8.sp,
@@ -156,21 +223,12 @@ fun OpeningAuthScreen(
                         color = ShivamAccentCyan
                     )
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     Text(
                         text = stringResource(R.string.opening_subtitle_hi),
                         style = MaterialTheme.typography.titleMedium,
                         color = ShivamSilverBright,
-                        textAlign = TextAlign.Center
-                    )
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    Text(
-                        text = stringResource(R.string.opening_subtitle_en),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = ShivamSilverMuted,
                         textAlign = TextAlign.Center
                     )
 
@@ -265,14 +323,7 @@ fun OpeningAuthScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    Text(
-                        text = "Secure individual staff login • Shared live database",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ShivamSilverMuted.copy(alpha = 0.8f),
-                        textAlign = TextAlign.Center
-                    )
+                    Spacer(modifier = Modifier.height(8.dp))
                 }
             }
         }
