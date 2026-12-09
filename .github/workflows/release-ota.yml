@@ -97,7 +97,7 @@ jobs:
             echo "Missing ANDROID_KEYSTORE_BASE64 secret (base64 of release .jks/.keystore)" >&2
             exit 1
           fi
-          # Trim accidental leading/trailing spaces/newlines/CR from secrets.
+          # Trim accidental leading/trailing spaces/newlines/CR from secrets (never print secret values).
           STORE_PASSWORD="$(printf '%s' "${STORE_PASSWORD_RAW:-}" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
           KEY_ALIAS="$(printf '%s' "${KEY_ALIAS_RAW:-}" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
           KEY_PASSWORD="$(printf '%s' "${KEY_PASSWORD_RAW:-}" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
@@ -118,12 +118,43 @@ jobs:
           test -s "$RUNNER_TEMP/release.jks" || { echo "Decoded keystore is empty. Check ANDROID_KEYSTORE_BASE64 value." >&2; exit 1; }
           echo "Decoded keystore size: $(wc -c < "$RUNNER_TEMP/release.jks") bytes"
 
-          # Auto-detect actual alias from keystore (prevents wrong/mismatched secret alias).
-          DETECTED_ALIAS="$(keytool -list -keystore "$RUNNER_TEMP/release.jks" -storepass "$STORE_PASSWORD" 2>/tmp/keytool_list.err | awk -F: '/Alias name:/{gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}')"
+          # Auto-detect alias and keystore type. Capture full keytool output/errors for diagnosis.
+          DETECTED_ALIAS=""
+          DETECTED_STORETYPE=""
+          : > /tmp/keytool_list_attempts.log
+          for ST in "" "JKS" "PKCS12"; do
+            LABEL="${ST:-AUTO}"
+            OUT="/tmp/keytool_list_${LABEL}.out"
+            ERR="/tmp/keytool_list_${LABEL}.err"
+            if [ -n "$ST" ]; then
+              keytool -list -keystore "$RUNNER_TEMP/release.jks" -storetype "$ST" -storepass "$STORE_PASSWORD" >"$OUT" 2>"$ERR"
+              RC=$?
+            else
+              keytool -list -keystore "$RUNNER_TEMP/release.jks" -storepass "$STORE_PASSWORD" >"$OUT" 2>"$ERR"
+              RC=$?
+            fi
+            echo "== keytool -list attempt (storetype=${LABEL}) exit=${RC} ==" >> /tmp/keytool_list_attempts.log
+            echo "-- stdout --" >> /tmp/keytool_list_attempts.log
+            cat "$OUT" >> /tmp/keytool_list_attempts.log || true
+            echo "-- stderr --" >> /tmp/keytool_list_attempts.log
+            cat "$ERR" >> /tmp/keytool_list_attempts.log || true
+            echo >> /tmp/keytool_list_attempts.log
+            if [ "$RC" -eq 0 ]; then
+              DETECTED_ALIAS="$(awk -F: '/Alias name:/{gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}' "$OUT")"
+              if [ -n "$DETECTED_ALIAS" ]; then
+                DETECTED_STORETYPE="$ST"
+                echo "Detected keystore alias using storetype=${LABEL}."
+                break
+              fi
+            fi
+          done
+
           if [ -z "$DETECTED_ALIAS" ]; then
-            echo "Failed to read alias from keystore using ANDROID_KEYSTORE_PASSWORD." >&2
-            echo "keytool output/error:" >&2
-            cat /tmp/keytool_list.err >&2 || true
+            echo "Failed to read key alias from decoded keystore." >&2
+            echo "=== keytool -list diagnostics (no secrets) ===" >&2
+            cat /tmp/keytool_list_attempts.log >&2 || true
+            echo "=== end keytool diagnostics ===" >&2
+            echo "Possible causes: wrong ANDROID_KEYSTORE_PASSWORD, corrupted/non-keystore ANDROID_KEYSTORE_BASE64, or unsupported keystore format." >&2
             exit 1
           fi
 
@@ -137,12 +168,21 @@ jobs:
           fi
 
           # Verify the selected key is readable (catches wrong key password / alias mismatch early).
-          keytool -list -keystore "$RUNNER_TEMP/release.jks" -alias "$RESOLVED_ALIAS" -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" >/tmp/keytool_alias_check.txt 2>/tmp/keytool_alias_check.err || {
-            echo "Keystore/key validation failed for alias '$RESOLVED_ALIAS'." >&2
-            echo "keytool error:" >&2
+          if [ -n "$DETECTED_STORETYPE" ]; then
+            keytool -list -keystore "$RUNNER_TEMP/release.jks" -storetype "$DETECTED_STORETYPE" -alias "$RESOLVED_ALIAS" -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" >/tmp/keytool_alias_check.txt 2>/tmp/keytool_alias_check.err
+          else
+            keytool -list -keystore "$RUNNER_TEMP/release.jks" -alias "$RESOLVED_ALIAS" -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" >/tmp/keytool_alias_check.txt 2>/tmp/keytool_alias_check.err
+          fi
+          RC=$?
+          if [ "$RC" -ne 0 ]; then
+            echo "Keystore/key validation failed for resolved alias '$RESOLVED_ALIAS' (exit=$RC)." >&2
+            echo "=== keytool alias validation stderr (no secrets) ===" >&2
             cat /tmp/keytool_alias_check.err >&2 || true
+            echo "=== keytool alias validation stdout ===" >&2
+            cat /tmp/keytool_alias_check.txt >&2 || true
+            echo "=== end keytool alias validation output ===" >&2
             exit 1
-          }
+          fi
 
           echo "Resolved release key alias: $RESOLVED_ALIAS"
           echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
@@ -158,12 +198,17 @@ jobs:
             echo "Missing resolved signing env (STORE_PASSWORD/KEY_ALIAS/KEY_PASSWORD); cannot print cert fingerprints." >&2
             exit 1
           fi
-          echo "Active release keystore: ${KEYSTORE_PATH:-$RUNNER_TEMP/release.jks} (alias=$KEY_ALIAS)"
+          KS="${KEYSTORE_PATH:-$RUNNER_TEMP/release.jks}"
+          echo "Active release keystore: $KS (alias=$KEY_ALIAS)"
           echo "=== RELEASE KEYSTORE FINGERPRINTS (SHA-1 / SHA-256) ==="
-          if [ -f "${KEYSTORE_PATH:-$RUNNER_TEMP/release.jks}" ]; then
-            keytool -list -v -keystore "${KEYSTORE_PATH:-$RUNNER_TEMP/release.jks}" -alias "$KEY_ALIAS" -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" | grep -E "Alias name:|SHA1:|SHA-256:|SHA256:" || true
+          if [ -f "$KS" ]; then
+            keytool -list -v -keystore "$KS" -alias "$KEY_ALIAS" -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" > /tmp/keytool_fingerprint.out 2>/tmp/keytool_fingerprint.err || {
+              echo "keytool -list -v failed (non-blocking for build); stderr:" >&2
+              cat /tmp/keytool_fingerprint.err >&2 || true
+            }
+            grep -E "Alias name:|SHA1:|SHA-256:|SHA256:" /tmp/keytool_fingerprint.out || true
           else
-            echo "Release keystore not found at ${KEYSTORE_PATH:-$RUNNER_TEMP/release.jks}; skipping keytool -list -v fingerprint print."
+            echo "Release keystore not found at $KS; skipping keytool -list -v fingerprint print."
           fi
           echo "=== END RELEASE KEYSTORE FINGERPRINTS ==="
 
