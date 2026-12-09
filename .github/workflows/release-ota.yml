@@ -35,8 +35,9 @@ jobs:
           printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
           test -s app/google-services.json
           EXPECTED_PKG=$(grep -oP 'applicationId\s*=\s*"\K[^"]+' app/build.gradle.kts | head -1)
+          export EXPECTED_PKG
           MATCHED_PKG=$(python3 -c "import json,os; d=json.load(open('app/google-services.json')); pkgs=[c.get('client_info',{}).get('android_client_info',{}).get('package_name') for c in d.get('client',[])]; print('ok' if os.environ.get('EXPECTED_PKG','') in [p for p in pkgs if p] else 'no')")
-          export EXPECTED_PKG MATCHED_PKG
+          export MATCHED_PKG
           if [ "$MATCHED_PKG" != "ok" ]; then
             echo "ERROR: GOOGLE_SERVICES_JSON secret does not contain Firebase Android client for package '${EXPECTED_PKG}'." >&2
             echo "Fix: update GitHub secret GOOGLE_SERVICES_JSON with the Firebase google-services.json for this app package (${EXPECTED_PKG})." >&2
