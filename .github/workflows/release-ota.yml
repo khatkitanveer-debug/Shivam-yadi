@@ -100,10 +100,16 @@ jobs:
             echo "Missing one of ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD secrets" >&2
             exit 1
           fi
-          # Robust decode: handle pasted base64 with spaces/newlines/CRLF.
-          printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n[:space:]' | base64 --decode > "$RUNNER_TEMP/release.jks" || \
-            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n[:space:]' | base64 -d > "$RUNNER_TEMP/release.jks"
+          echo "Keystore secret length: ${#KEYSTORE_BASE64}"
+          CLEAN_B64="$(printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n[:space:]')"
+          echo "Cleaned base64 length: ${#CLEAN_B64}"
+          printf '%s' "$CLEAN_B64" | base64 -d > "$RUNNER_TEMP/release.jks" 2>/tmp/b64err.txt || {
+            echo "base64 decode failed:" >&2
+            cat /tmp/b64err.txt >&2 || true
+            exit 1
+          }
           test -s "$RUNNER_TEMP/release.jks" || { echo "Decoded keystore is empty. Check ANDROID_KEYSTORE_BASE64 value." >&2; exit 1; }
+          echo "Decoded keystore size: $(wc -c < "$RUNNER_TEMP/release.jks") bytes"
 
       - name: Print release keystore SHA-1/SHA-256 (keytool -list -v)
         env:
