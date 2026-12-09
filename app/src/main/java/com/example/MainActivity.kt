@@ -150,7 +150,9 @@ private fun ShivamYadiAppRoot() {
 
     DisposableEffect(Unit) {
         val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
+            val u = auth.currentUser
+            android.util.Log.i("Auth", "AuthStateListener fired signedIn=${u != null} uid=${u?.uid ?: "null"}")
+            currentUser = u
         }
         Firebase.auth.addAuthStateListener(listener)
         onDispose {
@@ -161,7 +163,11 @@ private fun ShivamYadiAppRoot() {
     val user = currentUser
     if (user == null) {
         OpeningAuthScreen(
-            onAuthSuccess = { currentUser = Firebase.auth.currentUser }
+            onAuthSuccess = {
+                val u = Firebase.auth.currentUser
+                android.util.Log.i("Auth", "OpeningAuthScreen onAuthSuccess callback; currentUser=${u?.uid ?: "null"}")
+                currentUser = u
+            }
         )
     } else {
         val uid = user.uid

@@ -16,6 +16,7 @@ import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential.Companion.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
@@ -24,6 +25,7 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 
 private const val AUTH_TAG = "Auth"
 
@@ -43,12 +45,29 @@ private fun isValidWebClientId(clientId: String): Boolean {
         clientId.endsWith(".apps.googleusercontent.com")
 }
 
-private fun friendlyAuthError(e: Exception): String {
+private fun maskClientId(clientId: String): String {
+    if (clientId.isBlank()) return "<blank>"
+    return if (clientId.length <= 18) clientId else clientId.take(12) + "..." + clientId.takeLast(18)
+}
+
+private fun diagnosticPrefix(context: Context, clientId: String): String {
+    val pkg = runCatching { context.packageName }.getOrDefault("?")
+    return "pkg=$pkg, webClientId=${maskClientId(clientId)}"
+}
+
+private fun formatException(e: Throwable): String {
+    val type = e::class.simpleName ?: "Exception"
+    val msg = (e.localizedMessage ?: e.message ?: "").trim().ifBlank { "no message" }
+    val code = (e as? FirebaseAuthException)?.errorCode?.let { ", code=$it" } ?: ""
+    return "$type$code: $msg"
+}
+
+private fun friendlyAuthError(context: Context, clientId: String, e: Exception): String {
     val msg = (e.localizedMessage ?: e.message ?: "").trim()
     val lower = msg.lowercase()
-    return when {
+    val base = when {
         e is NoCredentialException ->
-            "Is device par koi Google account/credential available nahi mila. Phone me Google account add karo, phir dobara try karo."
+            "Is device par koi Google account/credential available nahi mila. Phone me Google account add/login karo, phir dobara try karo."
         "no credential" in lower || "no credentials" in lower ->
             "Koi Google credential available nahi mila. Phone me Google account add/login karke dobara try karo."
         "network_error" in lower || "network" in lower || "unable to resolve host" in lower || "timeout" in lower ->
@@ -56,24 +75,35 @@ private fun friendlyAuthError(e: Exception): String {
         "developer_error" in lower || "10:" in lower || "12500" in lower || "12501" in lower ->
             "Google Sign-In configuration error (SHA-1/SHA-256, package name, ya OAuth Web client ID mismatch). Firebase/Google Cloud settings check karo."
         "invalidcredential" in lower || "credential is incorrect" in lower || "malformed" in lower || "expired" in lower || "id token" in lower ->
-            "Google/Firebase credential invalid ya expired mila. Dobara sign-in try karo. Agar issue rahe to google-services.json aur Web client ID verify karo."
+            "Google/Firebase credential invalid ya expired mila. Dobara try karo. Agar issue rahe to google-services.json aur Web client ID verify karo."
         "audience" in lower || ("client" in lower && "not" in lower && "authorized" in lower) ->
             "OAuth client configuration mismatch. google-services.json / default_web_client_id (Web client ID) check karo."
         "sign_in_failed" in lower || "apiexception" in lower ->
-            "Google Sign-In failed ($msg). Firebase me Google Sign-In enable hai aur SHA fingerprints sahi hain ye check karo."
-        msg.isNotBlank() -> "Google Sign-In failed: $msg"
+            "Google Sign-In failed. Firebase me Google provider enable hai aur SHA fingerprints sahi hain ye check karo."
+        msg.isNotBlank() -> "Google Sign-In failed."
         else -> "Google Sign-In failed. Please try again."
     }
+    // Always include actual exception details so failure is never hidden.
+    return "$base\n[${diagnosticPrefix(context, clientId)}]\n${formatException(e)}"
 }
 
-private suspend fun firebaseSignInWithGoogleIdToken(idToken: String) {
+private suspend fun firebaseSignInWithGoogleIdToken(idToken: String): String {
     val token = idToken.trim()
     if (token.isBlank()) error("Google ID token missing. Please try again.")
     val credential = GoogleAuthProvider.getCredential(token, null)
-    val result = Firebase.auth.signInWithCredential(credential).await()
+    val result = withTimeout(20_000) {
+        Firebase.auth.signInWithCredential(credential).await()
+    }
     val user = result.user ?: Firebase.auth.currentUser
-    if (user == null) error("Firebase sign-in completed but no user session was created.")
+    if (user == null) error("Firebase sign-in completed but no user session was created (auth.currentUser is null).")
+    // Force-refresh token to confirm Firebase session is actually usable before moving ahead.
+    runCatching {
+        withTimeout(15_000) { user.getIdToken(true).await() }
+    }.onFailure {
+        Log.w(AUTH_TAG, "Firebase token refresh warning after sign-in: ${it.localizedMessage}", it)
+    }
     Log.i(AUTH_TAG, "Firebase sign-in success uid=${user.uid}")
+    return user.uid
 }
 
 fun attemptAutoSignIn(
@@ -89,7 +119,7 @@ fun attemptAutoSignIn(
     }
     val clientId = readWebClientId(context)
     if (!isValidWebClientId(clientId)) {
-        Log.w(AUTH_TAG, "Auto sign-in skipped: invalid/missing default_web_client_id")
+        Log.w(AUTH_TAG, "Auto sign-in skipped: invalid/missing default_web_client_id (${diagnosticPrefix(context, clientId)})")
         onUnauthenticated()
         return
     }
@@ -104,18 +134,20 @@ fun attemptAutoSignIn(
 
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(context, request).credential
-            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
-                firebaseSignInWithGoogleIdToken(token)
-                if (Firebase.auth.currentUser != null) onAuthSuccess() else onUnauthenticated()
-            } else {
-                onUnauthenticated()
+            withTimeout(20_000) {
+                val cred = credentialManager.getCredential(context, request).credential
+                if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                    val token = GoogleIdTokenCredential.createFrom(cred.data).idToken
+                    firebaseSignInWithGoogleIdToken(token)
+                    if (Firebase.auth.currentUser != null) onAuthSuccess() else onUnauthenticated()
+                } else {
+                    onUnauthenticated()
+                }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(AUTH_TAG, "Auto sign-in skipped: ${e.localizedMessage ?: e.javaClass.simpleName}")
+            Log.w(AUTH_TAG, "Auto sign-in skipped: ${formatException(e)}")
             onUnauthenticated()
         }
     }
@@ -131,15 +163,22 @@ fun onGoogleSignInClicked(
 ) {
     val clientId = readWebClientId(context)
     if (!isValidWebClientId(clientId)) {
-        onAuthError("Google Sign-In config missing/invalid (default_web_client_id). Firebase google-services.json me Web OAuth client ID aur package SHA-1/SHA-256 add karo.")
+        val pkg = runCatching { context.packageName }.getOrDefault("?")
+        onAuthError(
+            "Google Sign-In config missing/invalid.\n" +
+                "pkg=$pkg\n" +
+                "default_web_client_id=${maskClientId(clientId)}\n" +
+                "Fix: Firebase google-services.json (Web OAuth client) + SHA-1/SHA-256 add karo, phir fresh build install karo."
+        )
         return
     }
     val activity = context as? Activity
     if (activity == null) {
-        onAuthError("Google Sign-In start nahi ho saka (Activity context missing). App ko reopen karke try karo.")
+        onAuthError("Google Sign-In start nahi ho saka (Activity context missing). App reopen karo.\n[${diagnosticPrefix(context, clientId)}]")
         return
     }
 
+    Log.i(AUTH_TAG, "Google Sign-In clicked (${diagnosticPrefix(context, clientId)})")
     val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
     val request = GetCredentialRequest.Builder()
         .addCredentialOption(signInOption)
@@ -147,32 +186,45 @@ fun onGoogleSignInClicked(
 
     scope.launch {
         try {
-            val cred = credentialManager.getCredential(activity, request).credential
-            if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
-                firebaseSignInWithGoogleIdToken(googleCred.idToken)
-                if (Firebase.auth.currentUser == null) {
-                    onAuthError("Firebase sign-in session create nahi hui. Dobara try karo (Auth state confirm nahi hua).")
-                    return@launch
+            withTimeout(45_000) {
+                val cred = credentialManager.getCredential(activity, request).credential
+                if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                    val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                    firebaseSignInWithGoogleIdToken(googleCred.idToken)
+                    val signedInUser = Firebase.auth.currentUser
+                    if (signedInUser == null) {
+                        onAuthError(
+                            "Firebase sign-in session create nahi hui (auth.currentUser null).\n" +
+                                "[${diagnosticPrefix(context, clientId)}]\n" +
+                                "FirebaseAuth.signInWithCredential ke baad session confirm nahi hua."
+                        )
+                        return@withTimeout
+                    }
+                    Log.i(AUTH_TAG, "Sign-in flow complete, handing off to AuthStateListener/UI uid=${signedInUser.uid}")
+                    onAuthSuccess()
+                } else {
+                    val actualType = cred::class.simpleName ?: "unknown"
+                    onAuthError(
+                        "Google Sign-In se valid credential nahi mila (unexpected type: $actualType).\n" +
+                            "[${diagnosticPrefix(context, clientId)}]"
+                    )
                 }
-                onAuthSuccess()
-            } else {
-                onAuthError("Google Sign-In se valid credential nahi mila (unexpected credential type). Dobara try karo.")
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w(AUTH_TAG, "Google Sign-In cancelled/dismissed: ${e.message}")
+            Log.w(AUTH_TAG, "Google Sign-In cancelled/dismissed: ${formatException(e)}")
+            onAuthError("Google Sign-In cancel/dismiss ho gaya.\n[${diagnosticPrefix(context, clientId)}]\n${formatException(e)}")
             onAuthCancelled()
         } catch (e: NoCredentialException) {
             Log.e(AUTH_TAG, "No Google credential available", e)
-            onAuthError(friendlyAuthError(e))
+            onAuthError(friendlyAuthError(context, clientId, e))
         } catch (e: GetCredentialException) {
             Log.e(AUTH_TAG, "Credential Manager sign-in error: ${e.type}: ${e.message}", e)
-            onAuthError(friendlyAuthError(e))
+            onAuthError(friendlyAuthError(context, clientId, e))
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.e(AUTH_TAG, "Google Sign-In failed", e)
-            onAuthError(friendlyAuthError(e))
+            onAuthError(friendlyAuthError(context, clientId, e))
         }
     }
 }

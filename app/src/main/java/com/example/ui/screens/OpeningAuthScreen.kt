@@ -182,27 +182,6 @@ fun OpeningAuthScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
-                        text = "SHIVAM",
-                        style = MaterialTheme.typography.displaySmall.copy(
-                            letterSpacing = 5.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFFB8C3CD),
-                            shadow = Shadow(
-                                color = Color.White.copy(alpha = 0.12f),
-                                blurRadius = 12f
-                            )
-                        ),
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.drawWithContent {
-                            drawContent()
-                            // Shine is clipped to the drawn text pixels only (no background/logo overlay).
-                            drawRect(brush = brandShineBrush, blendMode = BlendMode.SrcAtop)
-                        }
-                    )
-
-                    Spacer(modifier = Modifier.height(6.dp))
-
-                    Text(
                         text = "Y A D I",
                         style = MaterialTheme.typography.headlineMedium.copy(
                             letterSpacing = 8.sp,
@@ -248,7 +227,7 @@ fun OpeningAuthScreen(
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 style = MaterialTheme.typography.bodySmall,
                                 modifier = Modifier.padding(12.dp),
-                                textAlign = TextAlign.Center
+                                textAlign = TextAlign.Start
                             )
                         }
                     }
