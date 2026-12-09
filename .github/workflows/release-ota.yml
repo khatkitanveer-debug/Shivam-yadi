@@ -87,7 +87,11 @@ jobs:
           fi
           echo "Active release keystore: $RUNNER_TEMP/release.jks (decoded from ANDROID_KEYSTORE_BASE64, alias=$KEY_ALIAS)"
           echo "=== RELEASE KEYSTORE FINGERPRINTS (SHA-1 / SHA-256) ==="
-          keytool -list -v -keystore "$RUNNER_TEMP/release.jks" -alias "$KEY_ALIAS" -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" | grep -E "Alias name:|SHA1:|SHA-256:|SHA256:"
+          if [ -f "$RUNNER_TEMP/release.jks" ]; then
+            keytool -list -v -keystore "$RUNNER_TEMP/release.jks" -alias "$KEY_ALIAS" -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" | grep -E "Alias name:|SHA1:|SHA-256:|SHA256:" || true
+          else
+            echo "Release keystore not found at $RUNNER_TEMP/release.jks; skipping keytool -list -v fingerprint print."
+          fi
           echo "=== END RELEASE KEYSTORE FINGERPRINTS ==="
 
       - name: Build signed release APK
@@ -104,12 +108,14 @@ jobs:
       - name: Print release APK signing certificate fingerprints
         shell: bash
         run: |
-          APK_PATH=$(ls app/build/outputs/apk/release/*.apk | head -n 1)
-          if [ -n "$APK_PATH" ]; then
+          APK_PATH=$(ls app/build/outputs/apk/release/*.apk 2>/dev/null | head -n 1 || true)
+          if [ -n "$APK_PATH" ] && [ -f "$APK_PATH" ]; then
             echo "APK: $APK_PATH"
             echo "=== RELEASE APK CERTIFICATE FINGERPRINTS ==="
-            keytool -printcert -jarfile "$APK_PATH" | grep -E "SHA1:|SHA-256:|SHA256:|Signer #|Owner:"
+            keytool -printcert -jarfile "$APK_PATH" | grep -E "SHA1:|SHA-256:|SHA256:|Signer #|Owner:" || true
             echo "=== END RELEASE APK CERTIFICATE FINGERPRINTS ==="
+          else
+            echo "No release APK found for fingerprint printing; skipping."
           fi
 
       - name: Prepare APK and update manifest

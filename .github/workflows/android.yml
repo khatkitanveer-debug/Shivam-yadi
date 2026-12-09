@@ -72,18 +72,24 @@ jobs:
             echo "Active debug keystore: $DEBUG_KS (Android default debug signing)"
           fi
           echo "=== DEBUG KEYSTORE FINGERPRINTS (SHA-1 / SHA-256) ==="
-          keytool -list -v -keystore "$DEBUG_KS" -alias "$ALIAS" -storepass "$STOREPASS" -keypass "$KEYPASS" | grep -E "Alias name:|SHA1:|SHA-256:|SHA256:"
+          if [ -f "$DEBUG_KS" ]; then
+            keytool -list -v -keystore "$DEBUG_KS" -alias "$ALIAS" -storepass "$STOREPASS" -keypass "$KEYPASS" | grep -E "Alias name:|SHA1:|SHA-256:|SHA256:" || true
+          else
+            echo "Debug keystore not found at $DEBUG_KS; skipping keytool -list -v fingerprint print."
+          fi
           echo "=== END DEBUG KEYSTORE FINGERPRINTS ==="
 
       - name: Print debug APK signing certificate fingerprints
         shell: bash
         run: |
-          APK=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
-          if [ -n "$APK" ]; then
+          APK=$(ls app/build/outputs/apk/debug/*.apk 2>/dev/null | head -n 1 || true)
+          if [ -n "$APK" ] && [ -f "$APK" ]; then
             echo "APK: $APK"
             echo "=== DEBUG APK CERTIFICATE FINGERPRINTS ==="
-            keytool -printcert -jarfile "$APK" | grep -E "SHA1:|SHA-256:|SHA256:|Signer #|Owner:"
+            keytool -printcert -jarfile "$APK" | grep -E "SHA1:|SHA-256:|SHA256:|Signer #|Owner:" || true
             echo "=== END DEBUG APK CERTIFICATE FINGERPRINTS ==="
+          else
+            echo "No debug APK found for fingerprint printing; skipping."
           fi
 
       - name: Upload debug APK
