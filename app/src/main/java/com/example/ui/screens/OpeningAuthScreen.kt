@@ -49,7 +49,9 @@ import androidx.compose.animation.core.tween
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
@@ -106,26 +108,27 @@ fun OpeningAuthScreen(
         )
     }
 
-    val shineTransition = rememberInfiniteTransition(label = "brandShine")
+    // Slow left-to-right metallic shimmer masked strictly to SHIVAM text pixels only.
+    val shineTransition = rememberInfiniteTransition(label = "shivamTextShine")
     val shineShift by shineTransition.animateFloat(
-        initialValue = -900f,
-        targetValue = 1400f,
+        initialValue = -350f,
+        targetValue = 900f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 4200, easing = LinearEasing),
+            animation = tween(durationMillis = 2600, delayMillis = 250, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "shineShift"
     )
     val brandShineBrush = Brush.linearGradient(
         colors = listOf(
-            Color(0xFF8A949E),
-            Color(0xFFE7EDF3),
-            Color(0xFFFFFFFF),
-            Color(0xFFB9C6D2),
-            Color(0xFF8A949E)
+            Color.Transparent,
+            Color.White.copy(alpha = 0.0f),
+            Color(0xFFF7FBFF).copy(alpha = 0.95f),
+            Color.White.copy(alpha = 0.0f),
+            Color.Transparent
         ),
         start = Offset(shineShift, 0f),
-        end = Offset(shineShift + 420f, 220f)
+        end = Offset(shineShift + 220f, 0f)
     )
 
     Box(
@@ -141,26 +144,6 @@ fun OpeningAuthScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .align(Alignment.TopCenter)
-        )
-        // Soft metallic highlight sweep over the SHIVAM logo area (left -> right)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(420.dp)
-                .align(Alignment.TopCenter)
-                .background(
-                    Brush.linearGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color.White.copy(alpha = 0.00f),
-                            Color.White.copy(alpha = 0.10f),
-                            Color.White.copy(alpha = 0.00f),
-                            Color.Transparent
-                        ),
-                        start = Offset(shineShift - 220f, 0f),
-                        end = Offset(shineShift + 220f, 520f)
-                    )
-                )
         )
 
         // Smooth atmospheric vignette at bottom so CTA & copy remain crisp and legible
@@ -203,13 +186,18 @@ fun OpeningAuthScreen(
                         style = MaterialTheme.typography.displaySmall.copy(
                             letterSpacing = 5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            brush = brandShineBrush,
+                            color = Color(0xFFB8C3CD),
                             shadow = Shadow(
-                                color = Color.White.copy(alpha = 0.18f),
-                                blurRadius = 18f
+                                color = Color.White.copy(alpha = 0.12f),
+                                blurRadius = 12f
                             )
                         ),
-                        textAlign = TextAlign.Center
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.drawWithContent {
+                            drawContent()
+                            // Shine is clipped to the drawn text pixels only (no background/logo overlay).
+                            drawRect(brush = brandShineBrush, blendMode = BlendMode.SrcAtop)
+                        }
                     )
 
                     Spacer(modifier = Modifier.height(6.dp))
