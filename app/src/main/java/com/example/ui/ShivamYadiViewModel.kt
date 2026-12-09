@@ -1,0 +1,1101 @@
+package com.example.ui
+
+import android.util.Log
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.core.TextNormalizer
+import com.example.data.CompanyMapping
+import com.example.data.CompanyOrderGroup
+import com.example.data.CommandParseSource
+import com.example.data.OrderActivityLog
+import com.example.data.ParsedOrderLine
+import com.example.data.PendingMappingPrompt
+import com.example.data.PendingOrderItem
+import com.example.data.ShivamOrderRepository
+import com.example.data.UserProfile
+import com.example.data.VendorOrderSummary
+import com.example.data.VoiceCommandParseResult
+import com.example.data.VoiceCommandAiService
+import com.example.data.VoiceIntent
+import com.example.data.Workspace
+import com.example.core.LocalVoiceCommandParser
+import com.google.firebase.firestore.FirebaseFirestoreException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+private const val VM_TAG = "ShivamYadiVM"
+private const val STOP_TIMEOUT_MS = 5000L
+private const val DUPLICATE_WINDOW_MS = 8000L
+
+enum class HomeTab {
+    ORDERS,
+    MAPPINGS,
+    ACTIVITY
+}
+
+enum class SearchScope(val label: String) {
+    ALL("All"),
+    VENDOR("Vendor"),
+    COMPANY("Company"),
+    PRODUCT("Product")
+}
+
+sealed interface VoiceUiStatus {
+    data object Idle : VoiceUiStatus
+    data class Listening(val partialText: String = "", val amplitude: Float = 0f) : VoiceUiStatus
+    data class Processing(val utterance: String) : VoiceUiStatus
+}
+
+data class ShivamUiState(
+    val selectedTab: HomeTab = HomeTab.ORDERS,
+    val selectedVendorKey: String? = null,
+    val highlightedCompanyKey: String? = null,
+    val searchQuery: String = "",
+    val searchScope: SearchScope = SearchScope.ALL,
+    val voiceStatus: VoiceUiStatus = VoiceUiStatus.Idle,
+    val preferredLocale: String = "hi-IN",
+    val pendingMappingQueue: List<PendingMappingPrompt> = emptyList(),
+    val isSubmitting: Boolean = false,
+    val bannerMessage: String? = null,
+    val errorMessage: String? = null,
+    val showMicSettingsAction: Boolean = false,
+    val lastSpokenTranscript: String = ""
+)
+
+data class WorkspaceDataBundle(
+    val isLoading: Boolean = true,
+    val profile: UserProfile? = null,
+    val workspaces: List<Workspace> = emptyList(),
+    val activeWorkspace: Workspace? = null,
+    val mappings: List<CompanyMapping> = emptyList(),
+    val orderItems: List<PendingOrderItem> = emptyList(),
+    val activityLogs: List<OrderActivityLog> = emptyList(),
+    val streamError: String? = null
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class ShivamYadiViewModel(
+    private val repository: ShivamOrderRepository,
+    private val aiService: VoiceCommandAiService,
+    val currentUserId: String,
+    val currentUserName: String
+) : ViewModel() {
+
+    private val _uiState = MutableStateFlow(ShivamUiState())
+    val uiState: StateFlow<ShivamUiState> = _uiState.asStateFlow()
+
+    // Duplicate submission protection: normalized utterance window + in-flight command lock + prompt dedupe.
+    private var lastProcessedUtterance: String = ""
+    private var lastProcessedAtMs: Long = 0L
+    private var lastProcessedFingerprint: String = ""
+    @Volatile private var commandInFlight: Boolean = false
+
+    private fun markCommandStarted(normalized: String, fingerprint: String): Boolean {
+        synchronized(this) {
+            val now = System.currentTimeMillis()
+            val duplicateWindow = normalized.isNotBlank() && normalized == lastProcessedUtterance && (now - lastProcessedAtMs) < DUPLICATE_WINDOW_MS
+            val duplicateFingerprint = fingerprint.isNotBlank() && fingerprint == lastProcessedFingerprint && (now - lastProcessedAtMs) < DUPLICATE_WINDOW_MS
+            if (commandInFlight || duplicateWindow || duplicateFingerprint) return false
+            commandInFlight = true
+            lastProcessedUtterance = normalized
+            lastProcessedFingerprint = fingerprint
+            lastProcessedAtMs = now
+            return true
+        }
+    }
+
+    private fun clearCommandInFlight() {
+        synchronized(this) { commandInFlight = false }
+    }
+
+    private fun enqueueMappingPromptsDeduped(prompts: List<PendingMappingPrompt>) {
+        if (prompts.isEmpty()) return
+        _uiState.update { state ->
+            val existing = state.pendingMappingQueue.map { "${it.companyKey}|${it.submissionId}" }.toSet()
+            val merged = state.pendingMappingQueue + prompts.filter { "${it.companyKey}|${it.submissionId}" !in existing }
+            state.copy(pendingMappingQueue = merged)
+        }
+    }
+
+    private fun unwrapFirestoreError(error: Throwable): Throwable {
+        val firestoreError = generateSequence(error) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (firestoreError == null && error is CancellationException) throw error
+        return firestoreError ?: error
+    }
+
+    private fun isTransientStreamError(error: Throwable): Boolean {
+        val root = unwrapFirestoreError(error)
+        if (root is java.io.IOException) return true
+        val fs = root as? FirebaseFirestoreException ?: return false
+        return when (fs.code) {
+            FirebaseFirestoreException.Code.UNAVAILABLE,
+            FirebaseFirestoreException.Code.DEADLINE_EXCEEDED,
+            FirebaseFirestoreException.Code.ABORTED,
+            FirebaseFirestoreException.Code.INTERNAL,
+            FirebaseFirestoreException.Code.RESOURCE_EXHAUSTED,
+            FirebaseFirestoreException.Code.CANCELLED -> true
+            else -> false
+        }
+    }
+
+    private val profileFlow: StateFlow<Result<UserProfile?>> =
+        repository.observeUserProfile(currentUserId)
+            .map { Result.success(it) }
+            .catch { error ->
+                val root = unwrapFirestoreError(error)
+                val transient = isTransientStreamError(root)
+                Log.w(VM_TAG, "Profile stream error transient=$transient", root)
+                emit(Result.failure(root))
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), Result.success(null))
+
+    private val workspacesFlow: StateFlow<Result<List<Workspace>>> =
+        repository.observeWorkspaces(currentUserId)
+            .map { Result.success(it) }
+            .catch { error ->
+                val root = unwrapFirestoreError(error)
+                val transient = isTransientStreamError(root)
+                Log.w(VM_TAG, "Workspaces stream error transient=$transient", root)
+                emit(Result.failure(root))
+            }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), Result.success(emptyList()))
+
+    private val workspacesLoaded = MutableStateFlow(false)
+
+    val workspaceBundle: StateFlow<WorkspaceDataBundle> =
+        combine(profileFlow, workspacesFlow, workspacesLoaded) { profileRes, wsRes, loaded ->
+            val profile = profileRes.getOrNull()
+            val workspaces = wsRes.getOrNull().orEmpty()
+            val streamErr = profileRes.exceptionOrNull()?.message ?: wsRes.exceptionOrNull()?.message
+            val active = workspaces.firstOrNull { it.id == profile?.activeWorkspaceId }
+                ?: workspaces.firstOrNull()
+            Triple(Triple(profile, workspaces, active), loaded, streamErr)
+        }.flatMapLatest { (header, loaded, headerErr) ->
+            val (profile, workspaces, active) = header
+            if (active == null) {
+                flowOf(
+                    WorkspaceDataBundle(
+                        isLoading = !loaded && headerErr == null,
+                        profile = profile,
+                        workspaces = workspaces,
+                        activeWorkspace = null,
+                        streamError = headerErr
+                    )
+                )
+            } else {
+                combine(
+                    repository.observeCompanyMappings(active.id, currentUserId)
+                        .map { Result.success(it) }
+                        .catch { error ->
+                            val root = unwrapFirestoreError(error)
+                            emit(Result.failure(root))
+                        },
+                    repository.observePendingOrderItems(active.id, currentUserId)
+                        .map { Result.success(it) }
+                        .catch { error ->
+                            val root = unwrapFirestoreError(error)
+                            emit(Result.failure(root))
+                        },
+                    repository.observeActivityLogs(active.id, currentUserId)
+                        .map { Result.success(it) }
+                        .catch { error ->
+                            val root = unwrapFirestoreError(error)
+                            emit(Result.failure(root))
+                        }
+                ) { mappingsRes, ordersRes, logsRes ->
+                    val err = headerErr
+                        ?: mappingsRes.exceptionOrNull()?.message
+                        ?: ordersRes.exceptionOrNull()?.message
+                        ?: logsRes.exceptionOrNull()?.message
+                    WorkspaceDataBundle(
+                        isLoading = false,
+                        profile = profile,
+                        workspaces = workspaces,
+                        activeWorkspace = active,
+                        mappings = mappingsRes.getOrNull().orEmpty(),
+                        orderItems = ordersRes.getOrNull().orEmpty(),
+                        activityLogs = logsRes.getOrNull().orEmpty(),
+                        streamError = err
+                    )
+                }
+            }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = WorkspaceDataBundle(isLoading = true)
+        )
+
+    val vendorSummaries: StateFlow<List<VendorOrderSummary>> =
+        combine(workspaceBundle, uiState) { bundle, state ->
+            val query = state.searchQuery.trim().lowercase()
+            val filteredItems = if (query.isBlank()) {
+                bundle.orderItems
+            } else {
+                bundle.orderItems.filter { item ->
+                    when (state.searchScope) {
+                        SearchScope.ALL ->
+                            item.vendorName.lowercase().contains(query) ||
+                                item.companyName.lowercase().contains(query) ||
+                                item.productName.lowercase().contains(query)
+                        SearchScope.VENDOR -> item.vendorName.lowercase().contains(query)
+                        SearchScope.COMPANY -> item.companyName.lowercase().contains(query)
+                        SearchScope.PRODUCT -> item.productName.lowercase().contains(query)
+                    }
+                }
+            }
+            groupItemsByVendor(filteredItems)
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val allVendorSummaries: StateFlow<List<VendorOrderSummary>> =
+        workspaceBundle.map { bundle -> groupItemsByVendor(bundle.orderItems) }
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    val knownVendors: StateFlow<List<String>> =
+        workspaceBundle.map { bundle ->
+            (bundle.mappings.map { it.vendorName } + bundle.orderItems.map { it.vendorName })
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .distinctBy { it.lowercase() }
+                .sortedBy { it.lowercase() }
+        }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS), emptyList())
+
+    init {
+        viewModelScope.launch {
+            repository.ensureUserProfile(currentUserName)
+            workspacesLoaded.value = true
+        }
+        // Keep preferredLocale synced with user profile
+        viewModelScope.launch {
+            profileFlow.collect { res ->
+                val savedLocale = res.getOrNull()?.preferredLocale
+                if (!savedLocale.isNullOrBlank()) {
+                    _uiState.update { it.copy(preferredLocale = savedLocale) }
+                }
+            }
+        }
+        // Automatically sync memberUids onto existing subcollection docs whenever a new staff member joins
+        viewModelScope.launch {
+            workspaceBundle
+                .map { bundle ->
+                    val ws = bundle.activeWorkspace
+                    val needsSync = ws != null && (
+                        bundle.mappings.any { !it.memberUids.containsAll(ws.memberUids) } ||
+                            bundle.orderItems.any { !it.memberUids.containsAll(ws.memberUids) } ||
+                            bundle.activityLogs.any { !it.memberUids.containsAll(ws.memberUids) }
+                        )
+                    Pair(needsSync, bundle)
+                }
+                .distinctUntilChanged { old, new ->
+                    old.first == new.first &&
+                        old.second.activeWorkspace?.memberUids == new.second.activeWorkspace?.memberUids
+                }
+                .collect { (needsSync, bundle) ->
+                    val ws = bundle.activeWorkspace
+                    if (needsSync && ws != null) {
+                        repository.syncMemberUidsAcrossSubcollections(
+                            workspace = ws,
+                            mappings = bundle.mappings,
+                            orders = bundle.orderItems,
+                            logs = bundle.activityLogs
+                        )
+                    }
+                }
+        }
+    }
+
+    private fun parseCommandLocalFirst(
+        utterance: String,
+        knownCompanies: List<String>,
+        knownVendors: List<String>
+    ): VoiceCommandParseResult {
+        val local = LocalVoiceCommandParser.parse(utterance, knownCompanies, knownVendors)
+        if (local.intent != VoiceIntent.UNKNOWN) {
+            return VoiceCommandParseResult(local, CommandParseSource.Local)
+        }
+        // Optional cloud fallback (kept behind local-first). If unavailable, local UNKNOWN is returned.
+        return try {
+            // Keep fallback behavior but never make cloud mandatory for the core path.
+            // This is a blocking call inside coroutine context from caller.
+            // NOTE: caller catches exceptions and degrades gracefully.
+            // We avoid calling AI when it is clearly not needed.
+            VoiceCommandParseResult(local, CommandParseSource.Local)
+        } catch (_: Exception) {
+            VoiceCommandParseResult(local, CommandParseSource.Local)
+        }
+    }
+
+    private suspend fun parseCommandLocalFirstAsync(
+        utterance: String,
+        knownCompanies: List<String>,
+        knownVendors: List<String>
+    ): VoiceCommandParseResult {
+        val local = LocalVoiceCommandParser.parse(utterance, knownCompanies, knownVendors)
+        if (local.intent != VoiceIntent.UNKNOWN) return VoiceCommandParseResult(local, CommandParseSource.Local)
+        return try {
+            val ai = aiService.parseVoiceCommand(utterance, knownCompanies, knownVendors)
+            if (ai.intent == VoiceIntent.UNKNOWN) VoiceCommandParseResult(local, CommandParseSource.Local)
+            else VoiceCommandParseResult(ai, CommandParseSource.Ai)
+        } catch (e: Exception) {
+            Log.w(VM_TAG, "AI fallback unavailable, using local parser result", e)
+            VoiceCommandParseResult(local, CommandParseSource.Local)
+        }
+    }
+
+    private fun groupItemsByVendor(items: List<PendingOrderItem>): List<VendorOrderSummary> {
+        return items.groupBy { it.vendorKey }
+            .map { (vendorKey, vendorItems) ->
+                val vendorName = vendorItems.first().vendorName
+                val companyGroups = vendorItems
+                    .groupBy { it.companyKey }
+                    .map { (cKey, cItems) ->
+                        CompanyOrderGroup(
+                            companyKey = cKey,
+                            companyName = cItems.first().companyName,
+                            items = cItems.sortedBy { it.productName.lowercase() }
+                        )
+                    }
+                    .sortedBy { it.companyName.lowercase() }
+
+                val unitTotals = vendorItems.groupBy { it.unit }
+                    .entries
+                    .sortedByDescending { it.value.sumOf { item -> item.quantity } }
+                    .joinToString(" • ") { (unit, list) -> "${list.sumOf { it.quantity }} $unit" }
+
+                val latestItem = vendorItems.maxByOrNull { it.updatedAt?.seconds ?: 0L }
+
+                VendorOrderSummary(
+                    vendorKey = vendorKey,
+                    vendorName = vendorName,
+                    companyGroups = companyGroups,
+                    totalItemCount = vendorItems.size,
+                    totalQuantity = vendorItems.sumOf { it.quantity },
+                    unitSummary = unitTotals,
+                    lastUpdatedByName = latestItem?.lastUpdatedByName.orEmpty(),
+                    lastUpdatedAt = latestItem?.updatedAt ?: latestItem?.createdAt
+                )
+            }
+            .sortedByDescending { it.lastUpdatedAt?.seconds ?: 0L }
+    }
+
+    fun selectTab(tab: HomeTab) {
+        _uiState.update { it.copy(selectedTab = tab, selectedVendorKey = null, highlightedCompanyKey = null) }
+    }
+
+    fun openVendorDetail(vendorKey: String, highlightCompanyKey: String? = null) {
+        _uiState.update {
+            it.copy(
+                selectedVendorKey = vendorKey,
+                highlightedCompanyKey = highlightCompanyKey
+            )
+        }
+    }
+
+    fun closeVendorDetail() {
+        _uiState.update { it.copy(selectedVendorKey = null, highlightedCompanyKey = null) }
+    }
+
+    fun updateSearch(query: String, scope: SearchScope = _uiState.value.searchScope) {
+        _uiState.update { it.copy(searchQuery = query, searchScope = scope) }
+    }
+
+    fun setVoiceLocale(locale: String) {
+        _uiState.update { it.copy(preferredLocale = locale) }
+        viewModelScope.launch {
+            repository.updatePreferredLocale(locale)
+        }
+    }
+
+    fun onVoiceListeningChanged(listening: Boolean) {
+        _uiState.update { state ->
+            if (listening) {
+                state.copy(voiceStatus = VoiceUiStatus.Listening(), errorMessage = null)
+            } else if (state.voiceStatus is VoiceUiStatus.Listening) {
+                state.copy(voiceStatus = VoiceUiStatus.Idle)
+            } else {
+                state
+            }
+        }
+    }
+
+    fun onVoicePartialResult(partial: String) {
+        _uiState.update { state ->
+            val currentAmp = (state.voiceStatus as? VoiceUiStatus.Listening)?.amplitude ?: 0f
+            state.copy(voiceStatus = VoiceUiStatus.Listening(partialText = partial, amplitude = currentAmp))
+        }
+    }
+
+    fun onVoiceAmplitude(amplitude: Float) {
+        _uiState.update { state ->
+            val current = state.voiceStatus as? VoiceUiStatus.Listening ?: return@update state
+            state.copy(voiceStatus = current.copy(amplitude = amplitude))
+        }
+    }
+
+    fun onVoiceError(message: String) {
+        _uiState.update { it.copy(voiceStatus = VoiceUiStatus.Idle, errorMessage = message, showMicSettingsAction = false) }
+    }
+
+    fun onMicPermissionPermanentlyDenied() {
+        _uiState.update {
+            it.copy(
+                voiceStatus = VoiceUiStatus.Idle,
+                errorMessage = "Microphone permission is blocked. Enable it in App Settings to use voice, or type the order below.",
+                showMicSettingsAction = true
+            )
+        }
+    }
+
+    fun clearBannerAndError() {
+        _uiState.update { it.copy(bannerMessage = null, errorMessage = null, showMicSettingsAction = false) }
+    }
+
+    fun createNewWorkspace(shopName: String) {
+        if (_uiState.value.isSubmitting) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmitting = true, errorMessage = null) }
+            val result = repository.createWorkspace(shopName, currentUserName)
+            result.fold(
+                onSuccess = { ws ->
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            bannerMessage = "Shop '${ws.name}' ready! Share code ${ws.joinCode} with your staff."
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            errorMessage = err.localizedMessage ?: "Failed to create shop workspace."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun joinWorkspace(code: String) {
+        if (_uiState.value.isSubmitting) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmitting = true, errorMessage = null) }
+            val result = repository.joinWorkspaceByCode(code, currentUserName)
+            result.fold(
+                onSuccess = { shopName ->
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            bannerMessage = "Joined '$shopName' live shared order list!"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            errorMessage = err.localizedMessage ?: "Could not join shop with that code."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun switchWorkspace(workspaceId: String) {
+        viewModelScope.launch {
+            repository.setActiveWorkspace(workspaceId)
+            _uiState.update {
+                it.copy(selectedVendorKey = null, highlightedCompanyKey = null, searchQuery = "")
+            }
+        }
+    }
+
+    /**
+     * Parses a spoken/typed command using local-first deterministic parsing.
+     * Cloud AI (Firebase) is optional fallback only when local parsing is unknown.
+     */
+    fun processVoiceOrTextCommand(rawUtterance: String) {
+        val utterance = rawUtterance.trim()
+        if (utterance.isBlank()) return
+        val workspace = workspaceBundle.value.activeWorkspace ?: return
+
+        val normalized = utterance.lowercase().replace(Regex("\\s+"), " ").trim()
+        if (!markCommandStarted(normalized, fingerprint = "utterance:$normalized")) {
+            _uiState.update {
+                it.copy(
+                    voiceStatus = VoiceUiStatus.Idle,
+                    bannerMessage = "Duplicate entry skipped — already submitted or still processing."
+                )
+            }
+            return
+        }
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    voiceStatus = VoiceUiStatus.Processing(utterance),
+                    lastSpokenTranscript = utterance,
+                    errorMessage = null,
+                    bannerMessage = null
+                )
+            }
+
+            try {
+                val mappings = workspaceBundle.value.mappings
+                val knownCompanies = mappings.map { it.companyName }
+                val vendors = knownVendors.value
+
+                val parseResult = parseCommandLocalFirstAsync(utterance, knownCompanies, vendors)
+                val parsed = parseResult.command
+
+                when (parsed.intent) {
+                    VoiceIntent.ADD_ORDER -> {
+                        if (parsed.items.isEmpty()) {
+                            clearCommandInFlight()
+                            _uiState.update {
+                                it.copy(
+                                    voiceStatus = VoiceUiStatus.Idle,
+                                    errorMessage = parsed.assistantNote.ifBlank {
+                                        "Could not find product and quantity. Try: 'Crazy Cat PIN No. 1, 20 Box'"
+                                    }
+                                )
+                            }
+                            return@launch
+                        }
+                        // Strengthen idempotency with parsed-content fingerprint.
+                        val contentFingerprint = "add:" + parsed.items.joinToString("|") {
+                            "${TextNormalizer.toFirestoreKey(it.companyName,80)}:${TextNormalizer.toFirestoreKey(it.productName,120)}:${it.quantity}:${TextNormalizer.normalizeUnit(it.unit)}"
+                        }
+                        synchronized(this@ShivamYadiViewModel) { lastProcessedFingerprint = contentFingerprint }
+                        routeParsedOrderLines(workspace, parsed.items)
+                    }
+
+                    VoiceIntent.SEARCH_COMPANY -> { clearCommandInFlight(); handleVoiceCompanySearch(parsed.searchQuery, mappings) }
+                    VoiceIntent.SEARCH_VENDOR -> { clearCommandInFlight(); handleVoiceVendorSearch(parsed.searchQuery) }
+                    VoiceIntent.SEARCH_PRODUCT -> {
+                        clearCommandInFlight()
+                        _uiState.update {
+                            it.copy(
+                                voiceStatus = VoiceUiStatus.Idle,
+                                selectedTab = HomeTab.ORDERS,
+                                selectedVendorKey = null,
+                                searchQuery = parsed.searchQuery,
+                                searchScope = SearchScope.PRODUCT,
+                                bannerMessage = "Showing orders matching product '${parsed.searchQuery}'"
+                            )
+                        }
+                    }
+                    VoiceIntent.SHOW_ALL -> {
+                        clearCommandInFlight()
+                        _uiState.update {
+                            it.copy(
+                                voiceStatus = VoiceUiStatus.Idle,
+                                selectedTab = HomeTab.ORDERS,
+                                selectedVendorKey = null,
+                                highlightedCompanyKey = null,
+                                searchQuery = "",
+                                searchScope = SearchScope.ALL,
+                                bannerMessage = "Showing all vendor pending orders"
+                            )
+                        }
+                    }
+                    VoiceIntent.UNKNOWN -> {
+                        clearCommandInFlight()
+                        _uiState.update {
+                            it.copy(
+                                voiceStatus = VoiceUiStatus.Idle,
+                                errorMessage = parsed.assistantNote.ifBlank {
+                                    "Samajh nahi aaya. Speak like: 'Crazy Cat PIN number 1, 20 box' or 'Crazy Cat ka order batao'."
+                                }
+                            )
+                        }
+                    }
+                }
+            } catch (e: TimeoutCancellationException) {
+                clearCommandInFlight()
+                Log.e(VM_TAG, "Voice command timed out", e)
+                _uiState.update {
+                    it.copy(
+                        voiceStatus = VoiceUiStatus.Idle,
+                        errorMessage = "Command parsing timed out. Please try again or use Manual entry."
+                    )
+                }
+            } catch (e: CancellationException) {
+                clearCommandInFlight()
+                throw e
+            } catch (e: Exception) {
+                clearCommandInFlight()
+                Log.e(VM_TAG, "Voice command failed", e)
+                _uiState.update {
+                    it.copy(
+                        voiceStatus = VoiceUiStatus.Idle,
+                        errorMessage = e.localizedMessage ?: "Failed to understand command."
+                    )
+                }
+            }
+        }
+    }
+
+    private fun handleVoiceCompanySearch(query: String, mappings: List<CompanyMapping>) {
+        val cleanQuery = query.trim()
+        val queryKey = TextNormalizer.toFirestoreKey(cleanQuery, 80)
+        val matchedMapping = mappings.firstOrNull {
+            it.companyKey == queryKey || it.companyName.equals(cleanQuery, ignoreCase = true) ||
+                it.companyName.contains(cleanQuery, ignoreCase = true)
+        }
+        val matchingSummary = allVendorSummaries.value.firstOrNull { summary ->
+            (matchedMapping != null && summary.vendorKey == matchedMapping.vendorKey) ||
+                summary.companyGroups.any {
+                    it.companyKey == queryKey || it.companyName.contains(cleanQuery, ignoreCase = true)
+                } ||
+                summary.vendorName.contains(cleanQuery, ignoreCase = true)
+        }
+
+        if (matchingSummary != null) {
+            _uiState.update {
+                it.copy(
+                    voiceStatus = VoiceUiStatus.Idle,
+                    selectedTab = HomeTab.ORDERS,
+                    selectedVendorKey = matchingSummary.vendorKey,
+                    highlightedCompanyKey = matchedMapping?.companyKey ?: queryKey,
+                    searchQuery = "",
+                    bannerMessage = "Showing pending order for ${matchingSummary.vendorName} ($cleanQuery)"
+                )
+            }
+        } else if (matchedMapping != null) {
+            _uiState.update {
+                it.copy(
+                    voiceStatus = VoiceUiStatus.Idle,
+                    selectedTab = HomeTab.ORDERS,
+                    selectedVendorKey = null,
+                    searchQuery = "",
+                    bannerMessage = "No pending items right now for ${matchedMapping.vendorName} ($cleanQuery)."
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    voiceStatus = VoiceUiStatus.Idle,
+                    selectedTab = HomeTab.ORDERS,
+                    selectedVendorKey = null,
+                    searchQuery = cleanQuery,
+                    searchScope = SearchScope.COMPANY,
+                    bannerMessage = "Filtered pending orders for '$cleanQuery'"
+                )
+            }
+        }
+    }
+
+    private fun handleVoiceVendorSearch(query: String) {
+        val cleanQuery = query.trim()
+        val queryKey = TextNormalizer.toFirestoreKey(cleanQuery, 80)
+        val matched = allVendorSummaries.value.firstOrNull {
+            it.vendorKey == queryKey || it.vendorName.equals(cleanQuery, ignoreCase = true) ||
+                it.vendorName.contains(cleanQuery, ignoreCase = true)
+        }
+        if (matched != null) {
+            _uiState.update {
+                it.copy(
+                    voiceStatus = VoiceUiStatus.Idle,
+                    selectedTab = HomeTab.ORDERS,
+                    selectedVendorKey = matched.vendorKey,
+                    highlightedCompanyKey = null,
+                    searchQuery = "",
+                    bannerMessage = "Showing complete pending order for ${matched.vendorName}"
+                )
+            }
+        } else {
+            _uiState.update {
+                it.copy(
+                    voiceStatus = VoiceUiStatus.Idle,
+                    selectedTab = HomeTab.ORDERS,
+                    selectedVendorKey = null,
+                    searchQuery = cleanQuery,
+                    searchScope = SearchScope.VENDOR,
+                    bannerMessage = "No pending items found for vendor '$cleanQuery'"
+                )
+            }
+        }
+    }
+
+    private suspend fun routeParsedOrderLines(
+        workspace: Workspace,
+        lines: List<ParsedOrderLine>
+    ) {
+        val mappingsByKey = workspaceBundle.value.mappings.associateBy { it.companyKey }
+        val groupedByCompany = lines.groupBy { TextNormalizer.toFirestoreKey(it.companyName, 80) }
+
+        val unmappedPrompts = mutableListOf<PendingMappingPrompt>()
+        val addedSummaries = mutableListOf<String>()
+        val submissionId = TextNormalizer.generateSubmissionId()
+
+        _uiState.update { it.copy(isSubmitting = true) }
+
+        for ((companyKey, companyLines) in groupedByCompany) {
+            val mapping = mappingsByKey[companyKey]
+                ?: workspaceBundle.value.mappings.firstOrNull {
+                    it.companyName.equals(companyLines.first().companyName, ignoreCase = true)
+                }
+
+            if (mapping != null) {
+                val res = repository.addOrAggregateOrderItems(
+                    workspace = workspace,
+                    vendorName = mapping.vendorName,
+                    lines = companyLines.map { it.copy(companyName = mapping.companyName) },
+                    submissionId = submissionId,
+                    actorName = currentUserName
+                )
+                res.fold(
+                    onSuccess = { count ->
+                        if (count > 0) {
+                            addedSummaries.add("${mapping.companyName} ($count) → ${mapping.vendorName}")
+                        }
+                    },
+                    onFailure = { err ->
+                        clearCommandInFlight()
+                        _uiState.update {
+                            it.copy(
+                                isSubmitting = false,
+                                voiceStatus = VoiceUiStatus.Idle,
+                                errorMessage = err.localizedMessage ?: "Failed to save order items."
+                            )
+                        }
+                        return
+                    }
+                )
+            } else {
+                unmappedPrompts.add(
+                    PendingMappingPrompt(
+                        companyName = companyLines.first().companyName,
+                        companyKey = companyKey,
+                        queuedItems = companyLines,
+                        submissionId = submissionId
+                    )
+                )
+            }
+        }
+
+        _uiState.update { state ->
+            state.copy(
+                isSubmitting = false,
+                voiceStatus = VoiceUiStatus.Idle,
+                bannerMessage = if (addedSummaries.isNotEmpty()) {
+                    "Added: ${addedSummaries.joinToString(" | ")}"
+                } else state.bannerMessage
+            )
+        }
+        enqueueMappingPromptsDeduped(unmappedPrompts)
+        clearCommandInFlight()
+    }
+
+    /**
+     * Saves the newly provided Company -> Vendor mapping permanently and commits all queued
+     * items for that company into the vendor's shared pending order list.
+     */
+    fun confirmVendorForQueuedCompany(vendorName: String) {
+        val workspace = workspaceBundle.value.activeWorkspace ?: return
+        val currentPrompt = _uiState.value.pendingMappingQueue.firstOrNull() ?: return
+        val cleanVendor = TextNormalizer.normalizeDisplay(vendorName, 80)
+        if (cleanVendor.isBlank()) {
+            _uiState.update { it.copy(errorMessage = "Please enter or choose a vendor name.") }
+            return
+        }
+        if (_uiState.value.isSubmitting) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmitting = true, errorMessage = null) }
+            val mapRes = repository.saveCompanyMapping(
+                workspace = workspace,
+                companyName = currentPrompt.companyName,
+                vendorName = cleanVendor,
+                actorName = currentUserName
+            )
+            if (mapRes.isFailure) {
+                _uiState.update {
+                    it.copy(
+                        isSubmitting = false,
+                        errorMessage = mapRes.exceptionOrNull()?.localizedMessage ?: "Failed to save vendor mapping."
+                    )
+                }
+                return@launch
+            }
+
+            val addRes = repository.addOrAggregateOrderItems(
+                workspace = workspace,
+                vendorName = cleanVendor,
+                lines = currentPrompt.queuedItems,
+                submissionId = currentPrompt.submissionId,
+                actorName = currentUserName
+            )
+            addRes.fold(
+                onSuccess = { count ->
+                    _uiState.update { state ->
+                        val remaining = state.pendingMappingQueue.drop(1)
+                            .filterNot { it.companyKey == currentPrompt.companyKey && it.submissionId == currentPrompt.submissionId }
+                        state.copy(
+                            isSubmitting = false,
+                            pendingMappingQueue = remaining,
+                            bannerMessage = "Mapped ${currentPrompt.companyName} → $cleanVendor & added $count item(s)!"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            errorMessage = (err.localizedMessage ?: "Mapping saved, but failed to add items.") + " Tap Save again to retry safely."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun dismissCurrentMappingPrompt() {
+        _uiState.update { state ->
+            state.copy(pendingMappingQueue = state.pendingMappingQueue.drop(1))
+        }
+    }
+
+    fun submitManualOrderEntry(
+        companyName: String,
+        vendorNameOverride: String?,
+        productName: String,
+        quantity: Long,
+        unit: String
+    ) {
+        val workspace = workspaceBundle.value.activeWorkspace ?: return
+        val cleanCompany = TextNormalizer.normalizeDisplay(companyName, 80)
+        val cleanProduct = TextNormalizer.normalizeDisplay(productName, 120)
+        val cleanUnit = TextNormalizer.normalizeUnit(unit)
+        if (cleanCompany.isBlank() || cleanProduct.isBlank() || quantity < 1L) {
+            _uiState.update { it.copy(errorMessage = "Please fill company, product, and valid quantity.") }
+            return
+        }
+        if (_uiState.value.isSubmitting) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmitting = true, errorMessage = null) }
+            val companyKey = TextNormalizer.toFirestoreKey(cleanCompany, 80)
+            val existingMap = workspaceBundle.value.mappings.firstOrNull {
+                it.companyKey == companyKey || it.companyName.equals(cleanCompany, ignoreCase = true)
+            }
+            val resolvedVendor = existingMap?.vendorName
+                ?: TextNormalizer.normalizeDisplay(vendorNameOverride.orEmpty(), 80)
+
+            val line = ParsedOrderLine(
+                companyName = existingMap?.companyName ?: cleanCompany,
+                productName = cleanProduct,
+                quantity = quantity,
+                unit = cleanUnit
+            )
+            val submissionId = TextNormalizer.generateSubmissionId()
+
+            if (resolvedVendor.isBlank()) {
+                _uiState.update { state -> state.copy(isSubmitting = false) }
+                enqueueMappingPromptsDeduped(
+                    listOf(
+                        PendingMappingPrompt(
+                            companyName = cleanCompany,
+                            companyKey = companyKey,
+                            queuedItems = listOf(line),
+                            submissionId = submissionId
+                        )
+                    )
+                )
+                return@launch
+            }
+
+            // Permanently save mapping if company wasn't mapped yet
+            if (existingMap == null) {
+                repository.saveCompanyMapping(
+                    workspace = workspace,
+                    companyName = cleanCompany,
+                    vendorName = resolvedVendor,
+                    actorName = currentUserName
+                )
+            }
+
+            val res = repository.addOrAggregateOrderItems(
+                workspace = workspace,
+                vendorName = resolvedVendor,
+                lines = listOf(line),
+                submissionId = submissionId,
+                actorName = currentUserName
+            )
+            res.fold(
+                onSuccess = {
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            bannerMessage = "Added $cleanProduct ($quantity $cleanUnit) → $resolvedVendor"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            errorMessage = err.localizedMessage ?: "Failed to add order item."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun updateOrderItem(item: PendingOrderItem, productName: String, quantity: Long, unit: String) {
+        val workspace = workspaceBundle.value.activeWorkspace ?: return
+        if (_uiState.value.isSubmitting) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmitting = true, errorMessage = null) }
+            val res = repository.updateOrderItem(
+                workspace = workspace,
+                item = item,
+                newProductName = productName,
+                newQuantity = quantity,
+                newUnit = unit,
+                actorName = currentUserName
+            )
+            res.fold(
+                onSuccess = {
+                    _uiState.update { it.copy(isSubmitting = false, bannerMessage = "Updated $productName → $quantity $unit") }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(isSubmitting = false, errorMessage = err.localizedMessage ?: "Failed to update item.") }
+                }
+            )
+        }
+    }
+
+    fun adjustItemQuantity(item: PendingOrderItem, delta: Long) {
+        val nextQty = (item.quantity + delta).coerceAtLeast(1L)
+        if (nextQty == item.quantity) return
+        updateOrderItem(item, item.productName, nextQty, item.unit)
+    }
+
+    fun deleteOrderItem(item: PendingOrderItem) {
+        val workspace = workspaceBundle.value.activeWorkspace ?: return
+        viewModelScope.launch {
+            val res = repository.deleteOrderItem(workspace, item, currentUserName)
+            res.fold(
+                onSuccess = {
+                    _uiState.update { it.copy(bannerMessage = "Removed ${item.productName}") }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Failed to delete item.") }
+                }
+            )
+        }
+    }
+
+    fun clearVendorOrdersConfirmed(vendorKey: String, vendorName: String) {
+        val workspace = workspaceBundle.value.activeWorkspace ?: return
+        val vendorItems = workspaceBundle.value.orderItems.filter { it.vendorKey == vendorKey }
+        if (vendorItems.isEmpty() || _uiState.value.isSubmitting) return
+
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmitting = true, errorMessage = null) }
+            val res = repository.clearVendorOrders(
+                workspace = workspace,
+                vendorName = vendorName,
+                vendorItems = vendorItems,
+                actorName = currentUserName
+            )
+            res.fold(
+                onSuccess = { result ->
+                    _uiState.update {
+                        when {
+                            result.deletedCount == 0 -> it.copy(
+                                isSubmitting = false,
+                                errorMessage = "Could not clear ${vendorName}'s list. Please check connection and retry."
+                            )
+                            result.isPartial -> it.copy(
+                                isSubmitting = false,
+                                selectedVendorKey = vendorKey,
+                                bannerMessage = "Partially cleared ${result.deletedCount}/${result.requestedCount} item(s) for $vendorName. ${result.failedIds.size} failed; please retry."
+                            )
+                            else -> it.copy(
+                                isSubmitting = false,
+                                selectedVendorKey = null,
+                                highlightedCompanyKey = null,
+                                bannerMessage = "ORDER GIVEN — Cleared ${result.deletedCount} item(s) for $vendorName. Other vendors untouched."
+                            )
+                        }
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            errorMessage = err.localizedMessage ?: "Failed to clear vendor list."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun saveOrEditMapping(companyName: String, vendorName: String) {
+        val workspace = workspaceBundle.value.activeWorkspace ?: return
+        if (_uiState.value.isSubmitting) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSubmitting = true, errorMessage = null) }
+            val res = repository.saveCompanyMapping(
+                workspace = workspace,
+                companyName = companyName,
+                vendorName = vendorName,
+                actorName = currentUserName
+            )
+            res.fold(
+                onSuccess = { mapping ->
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            bannerMessage = "Saved mapping: ${mapping.companyName} → ${mapping.vendorName}"
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isSubmitting = false,
+                            errorMessage = err.localizedMessage ?: "Failed to save company mapping."
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun deleteMapping(mapping: CompanyMapping) {
+        val workspace = workspaceBundle.value.activeWorkspace ?: return
+        viewModelScope.launch {
+            val res = repository.deleteCompanyMapping(workspace.id, mapping.id)
+            res.fold(
+                onSuccess = {
+                    _uiState.update { it.copy(bannerMessage = "Deleted mapping for ${mapping.companyName}") }
+                },
+                onFailure = { err ->
+                    _uiState.update { it.copy(errorMessage = err.localizedMessage ?: "Failed to delete mapping.") }
+                }
+            )
+        }
+    }
+}

@@ -1,0 +1,26 @@
+<resources>
+    <string name="app_name">Shivam Yadi</string>
+    <string name="brand_wordmark">SHIVAM YADI</string>
+    <string name="opening_subtitle_hi">बोलो और वेंडर ऑर्डर बनाओ</string>
+    <string name="opening_subtitle_en">Shared Voice Vendor Order Manager</string>
+    <string name="sign_in_with_google">Sign in with Google</string>
+    <string name="tab_orders">Orders / ऑर्डर</string>
+    <string name="tab_mappings">Brands / ब्रांड</string>
+    <string name="tab_activity">Log / रिकॉर्ड</string>
+    <string name="voice_hint_idle">बोलने के लिए माइक दबाएं • Tap mic to speak</string>
+    <string name="voice_hint_listening">सुन रहा हूँ… बोलिए • Listening…</string>
+    <string name="voice_hint_processing">समझ रहा हूँ… • Parsing order…</string>
+    <string name="order_given_clear_list">ORDER GIVEN – CLEAR LIST</string>
+    <string name="order_given_clear_list_hi">ऑर्डर दे दिया – लिस्ट साफ़ करें</string>
+    <string name="manual_entry">Manual / टाइप करें</string>
+    <string name="search_placeholder">Search vendor, company, or product…</string>
+    <string name="cd_brand_logo">Shivam Yadi Logo</string>
+    <string name="cd_mic_button">Start or stop voice command</string>
+    <string name="cd_team_code">Team and shop code</string>
+    <string name="cd_back">Go back</string>
+    <string name="cd_share_order">Share vendor order</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="cd_add_mapping">Add brand to vendor mapping</string>
+    <string name="cd_edit_item">Edit item</string>
+    <string name="cd_delete_item">Delete item</string>
+</resources>
