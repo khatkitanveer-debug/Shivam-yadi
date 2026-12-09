@@ -13,7 +13,7 @@ android {
   compileSdk { version = release(36) { minorApiLevel = 1 } }
 
   defaultConfig {
-    applicationId = "in.shivam.yadi"
+    applicationId = "com.aistudio.shivamyadi.krmvxq"
     minSdk = 24
     targetSdk = 36
     val vc = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
