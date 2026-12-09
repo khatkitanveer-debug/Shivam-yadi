@@ -44,14 +44,25 @@ fun handleFirestoreError(
         put("providerInfo", JSONArray(providerInfoList))
     }
 
+    val isUnavailable = rootError is FirebaseFirestoreException && rootError.code == FirebaseFirestoreException.Code.UNAVAILABLE
+    val isPermission = rootError is FirebaseFirestoreException && rootError.code == FirebaseFirestoreException.Code.PERMISSION_DENIED
+    val friendly = when {
+        currentUser == null -> "Sign in required. Please sign in again to sync with Cloud Firestore."
+        isUnavailable -> "Network/offline issue. Your connection to Cloud Firestore is unavailable. Please check internet and try again."
+        isPermission -> "Permission denied by Firestore rules. Please recheck sign-in and team/workspace access."
+        rootError is FirebaseFirestoreException -> "Firestore ${operationType.value} failed (${rootError.code.name.lowercase().replace('_',' ')}). Please try again."
+        else -> rootError.message ?: "Something went wrong while syncing with Cloud Firestore."
+    }
+
     val errorInfoJson = JSONObject().apply {
         put("error", rootError.message ?: rootError.toString())
+        put("friendlyMessage", friendly)
+        put("errorCode", (rootError as? FirebaseFirestoreException)?.code?.name)
         put("operationType", operationType.value)
         put("path", path)
         put("authInfo", authInfoJson)
     }
 
-    val jsonString = errorInfoJson.toString()
-    Log.e("FirestoreError", "Firestore Error: $jsonString")
-    return jsonString
+    Log.e("FirestoreError", "Firestore Error: $errorInfoJson")
+    return friendly
 }
