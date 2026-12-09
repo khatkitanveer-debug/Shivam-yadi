@@ -87,19 +87,26 @@ jobs:
       - name: Decode signing keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          STORE_PASSWORD_RAW: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS_RAW: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD_RAW: ${{ secrets.ANDROID_KEY_PASSWORD }}
         shell: bash
         run: |
+          set -euo pipefail
           if [ -z "$KEYSTORE_BASE64" ]; then
             echo "Missing ANDROID_KEYSTORE_BASE64 secret (base64 of release .jks/.keystore)" >&2
             exit 1
           fi
-          if [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "Missing one of ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD secrets" >&2
+          # Trim accidental leading/trailing spaces/newlines/CR from secrets.
+          STORE_PASSWORD="$(printf '%s' "${STORE_PASSWORD_RAW:-}" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          KEY_ALIAS="$(printf '%s' "${KEY_ALIAS_RAW:-}" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+          KEY_PASSWORD="$(printf '%s' "${KEY_PASSWORD_RAW:-}" | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+
+          if [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "Missing ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_PASSWORD secret (or value is empty after trim)." >&2
             exit 1
           fi
+
           echo "Keystore secret length: ${#KEYSTORE_BASE64}"
           CLEAN_B64="$(printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n[:space:]')"
           echo "Cleaned base64 length: ${#CLEAN_B64}"
@@ -111,36 +118,65 @@ jobs:
           test -s "$RUNNER_TEMP/release.jks" || { echo "Decoded keystore is empty. Check ANDROID_KEYSTORE_BASE64 value." >&2; exit 1; }
           echo "Decoded keystore size: $(wc -c < "$RUNNER_TEMP/release.jks") bytes"
 
-      - name: Print release keystore SHA-1/SHA-256 (keytool -list -v)
-        env:
-          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        shell: bash
-        run: |
-          if [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
-            echo "Missing ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD secret; cannot print cert fingerprints." >&2
+          # Auto-detect actual alias from keystore (prevents wrong/mismatched secret alias).
+          DETECTED_ALIAS="$(keytool -list -keystore "$RUNNER_TEMP/release.jks" -storepass "$STORE_PASSWORD" 2>/tmp/keytool_list.err | awk -F: '/Alias name:/{gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}')"
+          if [ -z "$DETECTED_ALIAS" ]; then
+            echo "Failed to read alias from keystore using ANDROID_KEYSTORE_PASSWORD." >&2
+            echo "keytool output/error:" >&2
+            cat /tmp/keytool_list.err >&2 || true
             exit 1
           fi
-          echo "Active release keystore: $RUNNER_TEMP/release.jks (decoded from ANDROID_KEYSTORE_BASE64, alias=$KEY_ALIAS)"
+
+          RESOLVED_ALIAS="$KEY_ALIAS"
+          if [ -z "$RESOLVED_ALIAS" ]; then
+            RESOLVED_ALIAS="$DETECTED_ALIAS"
+            echo "ANDROID_KEY_ALIAS was empty; using detected keystore alias."
+          elif [ "$RESOLVED_ALIAS" != "$DETECTED_ALIAS" ]; then
+            echo "ANDROID_KEY_ALIAS ('$RESOLVED_ALIAS') does not match keystore alias ('$DETECTED_ALIAS'); using detected alias."
+            RESOLVED_ALIAS="$DETECTED_ALIAS"
+          fi
+
+          # Verify the selected key is readable (catches wrong key password / alias mismatch early).
+          keytool -list -keystore "$RUNNER_TEMP/release.jks" -alias "$RESOLVED_ALIAS" -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" >/tmp/keytool_alias_check.txt 2>/tmp/keytool_alias_check.err || {
+            echo "Keystore/key validation failed for alias '$RESOLVED_ALIAS'." >&2
+            echo "keytool error:" >&2
+            cat /tmp/keytool_alias_check.err >&2 || true
+            exit 1
+          }
+
+          echo "Resolved release key alias: $RESOLVED_ALIAS"
+          echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          echo "STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
+          echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
+          echo "KEY_ALIAS=$RESOLVED_ALIAS" >> "$GITHUB_ENV"
+
+      - name: Print release keystore SHA-1/SHA-256 (keytool -list -v)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -z "${STORE_PASSWORD:-}" ] || [ -z "${KEY_ALIAS:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
+            echo "Missing resolved signing env (STORE_PASSWORD/KEY_ALIAS/KEY_PASSWORD); cannot print cert fingerprints." >&2
+            exit 1
+          fi
+          echo "Active release keystore: ${KEYSTORE_PATH:-$RUNNER_TEMP/release.jks} (alias=$KEY_ALIAS)"
           echo "=== RELEASE KEYSTORE FINGERPRINTS (SHA-1 / SHA-256) ==="
-          if [ -f "$RUNNER_TEMP/release.jks" ]; then
-            keytool -list -v -keystore "$RUNNER_TEMP/release.jks" -alias "$KEY_ALIAS" -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" | grep -E "Alias name:|SHA1:|SHA-256:|SHA256:" || true
+          if [ -f "${KEYSTORE_PATH:-$RUNNER_TEMP/release.jks}" ]; then
+            keytool -list -v -keystore "${KEYSTORE_PATH:-$RUNNER_TEMP/release.jks}" -alias "$KEY_ALIAS" -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" | grep -E "Alias name:|SHA1:|SHA-256:|SHA256:" || true
           else
-            echo "Release keystore not found at $RUNNER_TEMP/release.jks; skipping keytool -list -v fingerprint print."
+            echo "Release keystore not found at ${KEYSTORE_PATH:-$RUNNER_TEMP/release.jks}; skipping keytool -list -v fingerprint print."
           fi
           echo "=== END RELEASE KEYSTORE FINGERPRINTS ==="
 
       - name: Build signed release APK
-        env:
-          KEYSTORE_PATH: ${{ runner.temp }}/release.jks
-          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
           ./gradlew :app:assembleRelease \
             -PversionCode=${{ steps.ver.outputs.version_code }} \
-            -PversionName=${{ steps.ver.outputs.version_name }}
+            -PversionName=${{ steps.ver.outputs.version_name }} \
+            -Pandroid.injected.signing.store.file="${KEYSTORE_PATH}" \
+            -Pandroid.injected.signing.store.password="${STORE_PASSWORD}" \
+            -Pandroid.injected.signing.key.alias="${KEY_ALIAS}" \
+            -Pandroid.injected.signing.key.password="${KEY_PASSWORD}" 
 
       - name: Print release APK signing certificate fingerprints
         shell: bash

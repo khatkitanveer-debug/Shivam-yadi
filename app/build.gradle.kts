@@ -27,12 +27,38 @@ android {
   // Do not remove or modify these signingConfigs. They are necessary for building, installing,
   // and updating Android apps in AI Studio.
   signingConfigs {
+    fun signingValue(vararg names: String): String? {
+      for (name in names) {
+        val raw = (System.getenv(name) ?: (project.findProperty(name) as String?))
+        val value = raw?.trim()?.trim('\r', '\n')?.trim()
+        if (!value.isNullOrEmpty()) return value
+      }
+      return null
+    }
+
     create("release") {
-      val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
+      val keystorePath = signingValue(
+        "KEYSTORE_PATH",
+        "android.injected.signing.store.file"
+      ) ?: "${rootDir}/my-upload-key.jks"
       storeFile = file(keystorePath)
-      storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = System.getenv("KEY_ALIAS") ?: "upload"
-      keyPassword = System.getenv("KEY_PASSWORD")
+      storePassword = signingValue(
+        "STORE_PASSWORD",
+        "ANDROID_KEYSTORE_PASSWORD",
+        "android.injected.signing.store.password"
+      )
+      // Do not hard-fail alias resolution here; workflow resolves/detects alias and passes it.
+      // Keep a harmless fallback only for local/non-release contexts.
+      keyAlias = signingValue(
+        "KEY_ALIAS",
+        "ANDROID_KEY_ALIAS",
+        "android.injected.signing.key.alias"
+      ) ?: "upload"
+      keyPassword = signingValue(
+        "KEY_PASSWORD",
+        "ANDROID_KEY_PASSWORD",
+        "android.injected.signing.key.password"
+      )
     }
     create("debugConfig") {
       storeFile = file("${rootDir}/debug.keystore")
