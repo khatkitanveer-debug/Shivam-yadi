@@ -17,6 +17,8 @@ local.properties
 .env
 debug.keystore
 *-debug.log
+app/google-services.json
+
 
 
 # OTA signing keystore (never commit)

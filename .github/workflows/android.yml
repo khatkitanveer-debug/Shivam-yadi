@@ -22,6 +22,19 @@ jobs:
           java-version: "21"
           cache: gradle
 
+      - name: Create google-services.json from secret
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        shell: bash
+        run: |
+          if [ -z "$GOOGLE_SERVICES_JSON" ]; then
+            echo "Missing GOOGLE_SERVICES_JSON secret. Add the Firebase google-services.json content as a GitHub Actions secret." >&2
+            exit 1
+          fi
+          printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
+          test -s app/google-services.json
+          echo "app/google-services.json created from secret."
+
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
@@ -31,6 +44,38 @@ jobs:
 
       - name: Build debug APK
         run: ./gradlew :app:assembleDebug
+
+      - name: Print debug keystore SHA-1/SHA-256 (keytool -list -v)
+        shell: bash
+        run: |
+          # Active debug signing config: app/debug.keystore (if present) else Android default debug keystore.
+          if [ -f "debug.keystore" ]; then
+            DEBUG_KS="debug.keystore"
+            STOREPASS="android"
+            ALIAS="androiddebugkey"
+            KEYPASS="android"
+            echo "Active debug keystore: ./debug.keystore (project debugConfig)"
+          else
+            DEBUG_KS="$HOME/.android/debug.keystore"
+            STOREPASS="android"
+            ALIAS="androiddebugkey"
+            KEYPASS="android"
+            echo "Active debug keystore: $DEBUG_KS (Android default debug signing)"
+          fi
+          echo "=== DEBUG KEYSTORE FINGERPRINTS (SHA-1 / SHA-256) ==="
+          keytool -list -v -keystore "$DEBUG_KS" -alias "$ALIAS" -storepass "$STOREPASS" -keypass "$KEYPASS" | grep -E "Alias name:|SHA1:|SHA-256:|SHA256:"
+          echo "=== END DEBUG KEYSTORE FINGERPRINTS ==="
+
+      - name: Print debug APK signing certificate fingerprints
+        shell: bash
+        run: |
+          APK=$(ls app/build/outputs/apk/debug/*.apk | head -n 1)
+          if [ -n "$APK" ]; then
+            echo "APK: $APK"
+            echo "=== DEBUG APK CERTIFICATE FINGERPRINTS ==="
+            keytool -printcert -jarfile "$APK" | grep -E "SHA1:|SHA-256:|SHA256:|Signer #|Owner:"
+            echo "=== END DEBUG APK CERTIFICATE FINGERPRINTS ==="
+          fi
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
