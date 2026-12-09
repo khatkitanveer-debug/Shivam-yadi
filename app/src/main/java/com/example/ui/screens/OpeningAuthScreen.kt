@@ -61,6 +61,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -108,27 +110,33 @@ fun OpeningAuthScreen(
         )
     }
 
-    // Slow left-to-right metallic shimmer masked strictly to SHIVAM text pixels only.
-    val shineTransition = rememberInfiniteTransition(label = "shivamTextShine")
+    // Slow left-to-right metallic shimmer, masked to the drawn text pixels only (S + SHIVAM).
+    val shineTransition = rememberInfiniteTransition(label = "brandTextShine")
     val shineShift by shineTransition.animateFloat(
-        initialValue = -350f,
-        targetValue = 900f,
+        initialValue = -420f,
+        targetValue = 1100f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2600, delayMillis = 250, easing = LinearEasing),
+            animation = tween(durationMillis = 2800, delayMillis = 300, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "shineShift"
     )
-    val brandShineBrush = Brush.linearGradient(
+    val shimmerBrush = Brush.linearGradient(
         colors = listOf(
             Color.Transparent,
-            Color.White.copy(alpha = 0.0f),
-            Color(0xFFF7FBFF).copy(alpha = 0.95f),
-            Color.White.copy(alpha = 0.0f),
+            Color.Transparent,
+            Color(0xFFF8FCFF).copy(alpha = 0.95f),
+            Color.White.copy(alpha = 0.35f),
+            Color.Transparent,
             Color.Transparent
         ),
         start = Offset(shineShift, 0f),
-        end = Offset(shineShift + 220f, 0f)
+        end = Offset(shineShift + 260f, 0f)
+    )
+    val albertoStyle = TextStyle(
+        fontFamily = FontFamily.Serif,
+        fontStyle = FontStyle.Italic,
+        fontWeight = FontWeight.SemiBold
     )
 
     Box(
@@ -136,7 +144,7 @@ fun OpeningAuthScreen(
             .fillMaxSize()
             .background(ShivamBackgroundBrush)
     ) {
-        // User's exact SHIVAM opening brand image seamlessly blended into the full-bleed canvas
+        // Brand image kept as backdrop (no shimmer overlay on top of it).
         Image(
             painter = painterResource(id = R.drawable.shivam_brand_splash),
             contentDescription = stringResource(R.string.cd_brand_logo),
@@ -161,6 +169,57 @@ fun OpeningAuthScreen(
                     )
                 )
         )
+
+        // Top brand mark: big S + SHIVAM (Alberto-style). Shimmer is clipped to text pixels only.
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(top = 56.dp)
+                .align(Alignment.TopCenter),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            AnimatedVisibility(visible = visible, enter = fadeIn()) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = "S",
+                        style = albertoStyle.copy(
+                            fontSize = 84.sp,
+                            color = Color(0xFFD7E0E8),
+                            shadow = Shadow(
+                                color = Color.White.copy(alpha = 0.12f),
+                                blurRadius = 10f
+                            )
+                        ),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.drawWithContent {
+                            drawContent()
+                            // Metallic sweep only inside S glyph pixels.
+                            drawRect(brush = shimmerBrush, blendMode = BlendMode.SrcAtop)
+                        }
+                    )
+
+                    Text(
+                        text = "SHIVAM",
+                        style = albertoStyle.copy(
+                            fontSize = 46.sp,
+                            letterSpacing = 2.sp,
+                            color = Color(0xFFD1DAE3),
+                            shadow = Shadow(
+                                color = Color.White.copy(alpha = 0.10f),
+                                blurRadius = 8f
+                            )
+                        ),
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.drawWithContent {
+                            drawContent()
+                            // Metallic sweep only inside SHIVAM glyph pixels.
+                            drawRect(brush = shimmerBrush, blendMode = BlendMode.SrcAtop)
+                        }
+                    )
+                }
+            }
+        }
 
         Column(
             modifier = Modifier

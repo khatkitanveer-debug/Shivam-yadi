@@ -153,6 +153,31 @@ fun attemptAutoSignIn(
     }
 }
 
+private suspend fun getGoogleIdTokenCredential(
+    activity: Activity,
+    credentialManager: CredentialManager,
+    request: GetCredentialRequest
+): GoogleIdTokenCredential {
+    val cred = credentialManager.getCredential(activity, request).credential
+    if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+        return GoogleIdTokenCredential.createFrom(cred.data)
+    }
+    val actualType = if (cred is CustomCredential) cred.type else (cred::class.simpleName ?: "unknown")
+    error("Unexpected credential type: $actualType")
+}
+
+private fun shouldTryFallbackAfter(e: Exception): Boolean {
+    val msg = ((e.localizedMessage ?: e.message ?: "") + " " + (e::class.simpleName ?: "")).lowercase()
+    return e is NoCredentialException ||
+        e is GetCredentialCancellationException ||
+        "reauth" in msg ||
+        "[16]" in msg ||
+        "account reauth failed" in msg ||
+        "no credential" in msg ||
+        "user canceled" in msg ||
+        "cancelled" in msg
+}
+
 fun onGoogleSignInClicked(
     context: Context,
     credentialManager: CredentialManager,
@@ -179,40 +204,62 @@ fun onGoogleSignInClicked(
     }
 
     Log.i(AUTH_TAG, "Google Sign-In clicked (${diagnosticPrefix(context, clientId)})")
-    val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId).build()
-    val request = GetCredentialRequest.Builder()
-        .addCredentialOption(signInOption)
+
+    // Primary: Google Sign-In button flow. Fallback: Google ID option (chooser/any account) for
+    // cases like [16] Account reauth failed / no credential / stale credential-manager state.
+    val primaryRequest = GetCredentialRequest.Builder()
+        .addCredentialOption(GetSignInWithGoogleOption.Builder(serverClientId = clientId).build())
+        .build()
+    val fallbackRequest = GetCredentialRequest.Builder()
+        .addCredentialOption(
+            GetGoogleIdOption.Builder()
+                .setFilterByAuthorizedAccounts(false)
+                .setServerClientId(clientId)
+                .setAutoSelectEnabled(false)
+                .build()
+        )
         .build()
 
     scope.launch {
         try {
-            withTimeout(45_000) {
-                val cred = credentialManager.getCredential(activity, request).credential
-                if (cred is CustomCredential && cred.type == TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
-                    val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
-                    firebaseSignInWithGoogleIdToken(googleCred.idToken)
-                    val signedInUser = Firebase.auth.currentUser
-                    if (signedInUser == null) {
-                        onAuthError(
-                            "Firebase sign-in session create nahi hui (auth.currentUser null).\n" +
-                                "[${diagnosticPrefix(context, clientId)}]\n" +
-                                "FirebaseAuth.signInWithCredential ke baad session confirm nahi hua."
-                        )
-                        return@withTimeout
-                    }
-                    Log.i(AUTH_TAG, "Sign-in flow complete, handing off to AuthStateListener/UI uid=${signedInUser.uid}")
-                    onAuthSuccess()
-                } else {
-                    val actualType = cred::class.simpleName ?: "unknown"
-                    onAuthError(
-                        "Google Sign-In se valid credential nahi mila (unexpected type: $actualType).\n" +
-                            "[${diagnosticPrefix(context, clientId)}]"
-                    )
+            withTimeout(60_000) {
+                val primaryResult = runCatching {
+                    getGoogleIdTokenCredential(activity, credentialManager, primaryRequest)
                 }
+                val googleCred = primaryResult.getOrElse { primaryErr ->
+                    val e = primaryErr as? Exception ?: Exception(primaryErr)
+                    if (!shouldTryFallbackAfter(e)) throw e
+                    Log.w(AUTH_TAG, "Primary Google sign-in failed, trying fallback. reason=${formatException(e)}")
+                    runCatching {
+                        getGoogleIdTokenCredential(activity, credentialManager, fallbackRequest)
+                    }.getOrElse { fallbackErr ->
+                        val fe = fallbackErr as? Exception ?: Exception(fallbackErr)
+                        val combined = "Primary: ${formatException(e)}\nFallback: ${formatException(fe)}"
+                        throw Exception("Google Sign-In failed after fallback. $combined", fe)
+                    }
+                }
+
+                firebaseSignInWithGoogleIdToken(googleCred.idToken)
+                val signedInUser = Firebase.auth.currentUser
+                if (signedInUser == null) {
+                    onAuthError(
+                        "Firebase sign-in session create nahi hui (auth.currentUser null).\n" +
+                            "[${diagnosticPrefix(context, clientId)}]\n" +
+                            "FirebaseAuth.signInWithCredential ke baad session confirm nahi hua."
+                    )
+                    return@withTimeout
+                }
+                Log.i(AUTH_TAG, "Sign-in flow complete, handing off to AuthStateListener/UI uid=${signedInUser.uid}")
+                onAuthSuccess()
             }
         } catch (e: GetCredentialCancellationException) {
-            Log.w(AUTH_TAG, "Google Sign-In cancelled/dismissed: ${formatException(e)}")
-            onAuthError("Google Sign-In cancel/dismiss ho gaya.\n[${diagnosticPrefix(context, clientId)}]\n${formatException(e)}")
+            // Should usually be handled by fallback, but keep safe user-visible diagnostic.
+            Log.w(AUTH_TAG, "Google Sign-In cancelled/reauth issue: ${formatException(e)}")
+            onAuthError(
+                "Google Sign-In cancel/reauth issue aaya.\n" +
+                    "[${diagnosticPrefix(context, clientId)}]\n${formatException(e)}\n" +
+                    "Tip: Device me Google account re-login karo, phir app retry karo."
+            )
             onAuthCancelled()
         } catch (e: NoCredentialException) {
             Log.e(AUTH_TAG, "No Google credential available", e)
