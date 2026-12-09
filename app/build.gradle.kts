@@ -16,8 +16,10 @@ android {
     applicationId = "com.aistudio.shivamyadi.krmvxq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    val vc = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
+    val vn = (project.findProperty("versionName") as String?) ?: "1.0.0"
+    versionCode = vc
+    versionName = vn
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -29,7 +31,7 @@ android {
       val keystorePath = System.getenv("KEYSTORE_PATH") ?: "${rootDir}/my-upload-key.jks"
       storeFile = file(keystorePath)
       storePassword = System.getenv("STORE_PASSWORD")
-      keyAlias = "upload"
+      keyAlias = System.getenv("KEY_ALIAS") ?: "upload"
       keyPassword = System.getenv("KEY_PASSWORD")
     }
     create("debugConfig") {

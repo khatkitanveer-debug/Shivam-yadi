@@ -49,6 +49,10 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -58,6 +62,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -72,6 +77,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
+import com.example.core.AppUpdateInfo
+import com.example.core.AppUpdateManager
 import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -180,6 +187,17 @@ private fun AuthenticatedShivamApp(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+    var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
+    var isDownloadingUpdate by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val update = AppUpdateManager.checkForUpdate()
+        if (update != null) {
+            availableUpdate = update
+            showUpdateDialog = true
+        }
+    }
 
     val viewModel: ShivamYadiViewModel = viewModel(
         key = currentUserId,
@@ -552,6 +570,45 @@ private fun AuthenticatedShivamApp(
                 performGoogleSignOut(credentialManager, scope)
             },
             onDismiss = { showTeamDialog = false }
+        )
+    }
+
+    val pendingUpdate = availableUpdate
+    if (showUpdateDialog && pendingUpdate != null) {
+        AlertDialog(
+            onDismissRequest = { if (!isDownloadingUpdate) showUpdateDialog = false },
+            containerColor = ShivamSurfaceCard,
+            title = { Text("Update Available / नया अपडेट", color = ShivamSilverBright) },
+            text = {
+                Text(
+                    "Shivam Yadi v${pendingUpdate.versionName} ready hai.\n\n${pendingUpdate.releaseNotes.ifBlank { "New improvements and fixes." }}",
+                    color = ShivamSilverMid
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (!AppUpdateManager.canInstallPackages(context)) {
+                            AppUpdateManager.openUnknownAppSourcesSettings(context)
+                            return@Button
+                        }
+                        isDownloadingUpdate = true
+                        val id = AppUpdateManager.downloadAndInstall(context, pendingUpdate)
+                        if (id == null) {
+                            isDownloadingUpdate = false
+                        } else {
+                            showUpdateDialog = false
+                        }
+                    },
+                    enabled = !isDownloadingUpdate,
+                    colors = ButtonDefaults.buttonColors(containerColor = ShivamAccentCyan, contentColor = ShivamOnAccent)
+                ) { Text(if (isDownloadingUpdate) "Downloading..." else "Update Now") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUpdateDialog = false }, enabled = !isDownloadingUpdate) {
+                    Text("Later", color = ShivamSilverMid)
+                }
+            }
         )
     }
 }

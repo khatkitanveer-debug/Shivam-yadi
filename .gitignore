@@ -18,3 +18,6 @@ local.properties
 debug.keystore
 *-debug.log
 
+
+# OTA signing keystore (never commit)
+ota-upload-keystore.jks
