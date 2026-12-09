@@ -246,12 +246,43 @@ class ShivamOrderRepository(
             val cleanShop = TextNormalizer.normalizeDisplay(shopName.ifBlank { "SHIVAM Wholesale" }, 80)
             val cleanOwner = TextNormalizer.normalizeDisplay(ownerName.ifBlank { "Owner" }, 80)
             val workspaceId = TextNormalizer.generateWorkspaceId()
-            val joinCode = TextNormalizer.generateJoinCode()
             path = "workspaces/$workspaceId"
 
             val wsRef = db.collection("workspaces").document(workspaceId)
-            val codeRef = db.collection("join_codes").document(joinCode)
             val userRef = db.collection("users").document(uid)
+
+            // Generate a unique 6-character join code. This is the ONLY place code is created.
+            // The code is saved in /join_codes/{code} and also on /workspaces/{workspaceId}.joinCode
+            // so owner can always see/share it and staff can join by exact code lookup.
+            var joinCode = ""
+            var codeRef = db.collection("join_codes").document("TEMP")
+            var reserved = false
+            repeat(8) { attempt ->
+                val candidate = TextNormalizer.generateJoinCode()
+                val candidateRef = db.collection("join_codes").document(candidate)
+                val exists = try {
+                    candidateRef.get().await().exists()
+                } catch (e: Exception) {
+                    val fs = extractFirestoreError(e)
+                    if (fs?.code == FirebaseFirestoreException.Code.UNAVAILABLE) {
+                        throw IllegalStateException(
+                            "Internet/Firestore connection unavailable while generating Shop Code. Please connect internet and try again.",
+                            e
+                        )
+                    }
+                    throw e
+                }
+                if (!exists) {
+                    joinCode = candidate
+                    codeRef = candidateRef
+                    reserved = true
+                    return@repeat
+                }
+                Log.w("ShivamOrderRepo", "Join code collision on attempt ${attempt + 1}, retrying...")
+            }
+            if (!reserved || joinCode.isBlank()) {
+                throw IllegalStateException("Could not generate a unique 6-character Shop Code. Please try again.")
+            }
 
             val batch = db.batch()
             batch.set(
@@ -275,7 +306,18 @@ class ShivamOrderRepository(
                     "createdAt" to FieldValue.serverTimestamp()
                 )
             )
-            val userExists = userRef.get().await().exists()
+            val userExists = try {
+                userRef.get().await().exists()
+            } catch (e: Exception) {
+                val fs = extractFirestoreError(e)
+                if (fs?.code == FirebaseFirestoreException.Code.UNAVAILABLE) {
+                    throw IllegalStateException(
+                        "Internet/Firestore connection unavailable while setting up owner profile. Please connect internet and try again.",
+                        e
+                    )
+                }
+                throw e
+            }
             if (userExists) {
                 batch.update(
                     userRef,
@@ -312,6 +354,15 @@ class ShivamOrderRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            val fs = extractFirestoreError(e)
+            if (fs?.code == FirebaseFirestoreException.Code.UNAVAILABLE) {
+                return Result.failure(
+                    IllegalStateException(
+                        "Shop create nahi ho paya kyunki internet/Firestore offline hai. Internet on karke dobara try karo. (Shop Code tabhi banega jab shop Firestore me save ho jayegi.)",
+                        e
+                    )
+                )
+            }
             handleFirestoreError(e, OperationType.CREATE, path)
             Result.failure(e)
         }
@@ -325,7 +376,18 @@ class ShivamOrderRepository(
         var path = "join_codes/$code"
         return try {
             val uid = requireUserId()
-            val codeSnap = db.collection("join_codes").document(code).get().await()
+            val codeSnap = try {
+                db.collection("join_codes").document(code).get().await()
+            } catch (e: Exception) {
+                val fs = extractFirestoreError(e)
+                if (fs?.code == FirebaseFirestoreException.Code.UNAVAILABLE) {
+                    throw IllegalStateException(
+                        "Internet/Firestore connection unavailable. Shop Code verify nahi ho saka. Internet on karke dobara try karo.",
+                        e
+                    )
+                }
+                throw e
+            }
             if (!codeSnap.exists()) {
                 return Result.failure(IllegalArgumentException("Shop Code '$code' not found. Please check with the owner."))
             }
@@ -377,6 +439,15 @@ class ShivamOrderRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            val fs = extractFirestoreError(e)
+            if (fs?.code == FirebaseFirestoreException.Code.UNAVAILABLE) {
+                return Result.failure(
+                    IllegalStateException(
+                        "Shop join nahi ho paya kyunki internet/Firestore offline hai. Internet on karke dobara code try karo.",
+                        e
+                    )
+                )
+            }
             handleFirestoreError(e, OperationType.WRITE, path)
             Result.failure(e)
         }

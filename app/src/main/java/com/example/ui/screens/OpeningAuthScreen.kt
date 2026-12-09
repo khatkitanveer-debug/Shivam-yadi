@@ -40,29 +40,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Shadow
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.text.font.FontFamily
-import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -110,41 +97,12 @@ fun OpeningAuthScreen(
         )
     }
 
-    // Slow left-to-right metallic shimmer, masked to the drawn text pixels only (S + SHIVAM).
-    val shineTransition = rememberInfiniteTransition(label = "brandTextShine")
-    val shineShift by shineTransition.animateFloat(
-        initialValue = -420f,
-        targetValue = 1100f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2800, delayMillis = 300, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "shineShift"
-    )
-    val shimmerBrush = Brush.linearGradient(
-        colors = listOf(
-            Color.Transparent,
-            Color.Transparent,
-            Color(0xFFF8FCFF).copy(alpha = 0.95f),
-            Color.White.copy(alpha = 0.35f),
-            Color.Transparent,
-            Color.Transparent
-        ),
-        start = Offset(shineShift, 0f),
-        end = Offset(shineShift + 260f, 0f)
-    )
-    val albertoStyle = TextStyle(
-        fontFamily = FontFamily.Serif,
-        fontStyle = FontStyle.Italic,
-        fontWeight = FontWeight.SemiBold
-    )
-
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(ShivamBackgroundBrush)
     ) {
-        // Brand image kept as backdrop (no shimmer overlay on top of it).
+        // Static original brand image/layout (no extra overlay/animation).
         Image(
             painter = painterResource(id = R.drawable.shivam_brand_splash),
             contentDescription = stringResource(R.string.cd_brand_logo),
@@ -169,57 +127,6 @@ fun OpeningAuthScreen(
                     )
                 )
         )
-
-        // Top brand mark: big S + SHIVAM (Alberto-style). Shimmer is clipped to text pixels only.
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .statusBarsPadding()
-                .padding(top = 56.dp)
-                .align(Alignment.TopCenter),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            AnimatedVisibility(visible = visible, enter = fadeIn()) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Text(
-                        text = "S",
-                        style = albertoStyle.copy(
-                            fontSize = 84.sp,
-                            color = Color(0xFFD7E0E8),
-                            shadow = Shadow(
-                                color = Color.White.copy(alpha = 0.12f),
-                                blurRadius = 10f
-                            )
-                        ),
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.drawWithContent {
-                            drawContent()
-                            // Metallic sweep only inside S glyph pixels.
-                            drawRect(brush = shimmerBrush, blendMode = BlendMode.SrcAtop)
-                        }
-                    )
-
-                    Text(
-                        text = "SHIVAM",
-                        style = albertoStyle.copy(
-                            fontSize = 46.sp,
-                            letterSpacing = 2.sp,
-                            color = Color(0xFFD1DAE3),
-                            shadow = Shadow(
-                                color = Color.White.copy(alpha = 0.10f),
-                                blurRadius = 8f
-                            )
-                        ),
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.drawWithContent {
-                            drawContent()
-                            // Metallic sweep only inside SHIVAM glyph pixels.
-                            drawRect(brush = shimmerBrush, blendMode = BlendMode.SrcAtop)
-                        }
-                    )
-                }
-            }
-        }
 
         Column(
             modifier = Modifier

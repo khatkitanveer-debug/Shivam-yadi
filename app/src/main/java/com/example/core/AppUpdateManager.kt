@@ -69,11 +69,14 @@ object AppUpdateManager {
         }
     }
 
-    fun canInstallPackages(context: Context): Boolean {
+    fun canRequestPackageInstalls(context: Context): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             context.packageManager.canRequestPackageInstalls()
         } else true
     }
+
+    // Backward-compatible alias (older call sites)
+    fun canInstallPackages(context: Context): Boolean = canRequestPackageInstalls(context)
 
     fun openUnknownAppSourcesSettings(context: Context) {
         val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -86,6 +89,16 @@ object AppUpdateManager {
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(intent)
     }
+
+    fun getDownloadedApkIfExists(context: Context): File? {
+        val appContext = context.applicationContext
+        val prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val path = prefs.getString(KEY_PENDING_APK_PATH, null) ?: return null
+        val file = File(path)
+        return if (file.exists() && file.length() > 0L) file else null
+    }
+
+    fun downloadAndInstallUpdate(context: Context, update: AppUpdateInfo): Long? = downloadAndInstall(context, update)
 
     fun downloadAndInstall(context: Context, update: AppUpdateInfo): Long? {
         val appContext = context.applicationContext
