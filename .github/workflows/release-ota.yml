@@ -5,6 +5,11 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version/tag (e.g. v1.0.1). Required for manual runs."
+        required: true
+        type: string
 
 permissions:
   contents: write
@@ -48,12 +53,28 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Derive version from tag
+      - name: Derive version from tag/input
         id: ver
         shell: bash
         run: |
-          TAG="${GITHUB_REF_NAME}"
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.version }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          TAG="$(echo "$TAG" | tr -d '[:space:]')"
+          if [ -z "$TAG" ]; then
+            echo "Missing release version/tag. For manual runs provide input like v1.0.1." >&2
+            exit 1
+          fi
+          if [[ "$TAG" != v* ]]; then
+            TAG="v${TAG}"
+          fi
           VERSION_NAME="${TAG#v}"
+          if [ -z "$VERSION_NAME" ]; then
+            echo "Invalid version/tag: $TAG" >&2
+            exit 1
+          fi
           VERSION_CODE="${GITHUB_RUN_NUMBER}"
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
@@ -66,13 +87,21 @@ jobs:
       - name: Decode signing keystore
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         shell: bash
         run: |
           if [ -z "$KEYSTORE_BASE64" ]; then
-            echo "Missing ANDROID_KEYSTORE_BASE64 secret" >&2
+            echo "Missing ANDROID_KEYSTORE_BASE64 secret (base64 of release .jks/.keystore)" >&2
+            exit 1
+          fi
+          if [ -z "$STORE_PASSWORD" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASSWORD" ]; then
+            echo "Missing one of ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD secrets" >&2
             exit 1
           fi
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          test -s "$RUNNER_TEMP/release.jks"
 
       - name: Print release keystore SHA-1/SHA-256 (keytool -list -v)
         env:
