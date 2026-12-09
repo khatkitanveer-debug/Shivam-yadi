@@ -118,60 +118,108 @@ jobs:
           test -s "$RUNNER_TEMP/release.jks" || { echo "Decoded keystore is empty. Check ANDROID_KEYSTORE_BASE64 value." >&2; exit 1; }
           echo "Decoded keystore size: $(wc -c < "$RUNNER_TEMP/release.jks") bytes"
 
-          # Auto-detect alias and keystore type. Capture full keytool output/errors for diagnosis.
-          DETECTED_ALIAS=""
-          DETECTED_STORETYPE=""
+          KS="$RUNNER_TEMP/release.jks"
+          RESOLVED_ALIAS=""
+          RESOLVED_STORETYPE=""
           : > /tmp/keytool_list_attempts.log
-          for ST in "" "JKS" "PKCS12"; do
-            LABEL="${ST:-AUTO}"
-            OUT="/tmp/keytool_list_${LABEL}.out"
-            ERR="/tmp/keytool_list_${LABEL}.err"
-            if [ -n "$ST" ]; then
-              keytool -list -keystore "$RUNNER_TEMP/release.jks" -storetype "$ST" -storepass "$STORE_PASSWORD" >"$OUT" 2>"$ERR"
-              RC=$?
+          ANY_LIST_SUCCESS=0
+
+          run_list() {
+            local st="$1" alias_name="$2" label="$3" out err rc
+            out="/tmp/keytool_${label}.out"
+            err="/tmp/keytool_${label}.err"
+            if [ -n "$alias_name" ]; then
+              if [ -n "$st" ]; then
+                keytool -list -keystore "$KS" -storetype "$st" -storepass "$STORE_PASSWORD" -alias "$alias_name" >"$out" 2>"$err"
+              else
+                keytool -list -keystore "$KS" -storepass "$STORE_PASSWORD" -alias "$alias_name" >"$out" 2>"$err"
+              fi
             else
-              keytool -list -keystore "$RUNNER_TEMP/release.jks" -storepass "$STORE_PASSWORD" >"$OUT" 2>"$ERR"
-              RC=$?
-            fi
-            echo "== keytool -list attempt (storetype=${LABEL}) exit=${RC} ==" >> /tmp/keytool_list_attempts.log
-            echo "-- stdout --" >> /tmp/keytool_list_attempts.log
-            cat "$OUT" >> /tmp/keytool_list_attempts.log || true
-            echo "-- stderr --" >> /tmp/keytool_list_attempts.log
-            cat "$ERR" >> /tmp/keytool_list_attempts.log || true
-            echo >> /tmp/keytool_list_attempts.log
-            if [ "$RC" -eq 0 ]; then
-              DETECTED_ALIAS="$(awk -F: '/Alias name:/{gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}' "$OUT")"
-              if [ -n "$DETECTED_ALIAS" ]; then
-                DETECTED_STORETYPE="$ST"
-                echo "Detected keystore alias using storetype=${LABEL}."
-                break
+              if [ -n "$st" ]; then
+                keytool -list -keystore "$KS" -storetype "$st" -storepass "$STORE_PASSWORD" >"$out" 2>"$err"
+              else
+                keytool -list -keystore "$KS" -storepass "$STORE_PASSWORD" >"$out" 2>"$err"
               fi
             fi
-          done
+            rc=$?
+            echo "== keytool attempt ${label} (storetype=${st:-AUTO}, alias_check=$([ -n "$alias_name" ] && echo yes || echo no)) exit=${rc} ==" >> /tmp/keytool_list_attempts.log
+            echo "-- stdout --" >> /tmp/keytool_list_attempts.log
+            cat "$out" >> /tmp/keytool_list_attempts.log || true
+            echo "-- stderr --" >> /tmp/keytool_list_attempts.log
+            cat "$err" >> /tmp/keytool_list_attempts.log || true
+            echo >> /tmp/keytool_list_attempts.log
+            LAST_KT_RC=$rc
+            LAST_KT_OUT="$out"
+            LAST_KT_ERR="$err"
+          }
 
-          if [ -z "$DETECTED_ALIAS" ]; then
-            echo "Failed to read key alias from decoded keystore." >&2
-            echo "=== keytool -list diagnostics (no secrets) ===" >&2
+          extract_alias_from_list_output() {
+            local out="$1" candidate
+            candidate="$(awk -F: '/Alias name:/{gsub(/^[ \t]+|[ \t]+$/, "", $2); print $2; exit}' "$out")"
+            if [ -z "$candidate" ]; then
+              candidate="$(awk -F, '/PrivateKeyEntry|trustedCertEntry|SecretKeyEntry/{gsub(/^[ \t]+|[ \t]+$/, "", $1); print $1; exit}' "$out")"
+            fi
+            # Ignore masked/unusable values.
+            if printf '%s' "$candidate" | grep -Eq '^\*+$'; then
+              candidate=""
+            fi
+            printf '%s' "$candidate"
+          }
+
+          # 1) If ANDROID_KEY_ALIAS secret is non-empty, verify it first.
+          if [ -n "$KEY_ALIAS" ]; then
+            for ST in "" "JKS" "PKCS12"; do
+              LABEL="aliascheck_${ST:-AUTO}"
+              run_list "$ST" "$KEY_ALIAS" "$LABEL"
+              if [ "$LAST_KT_RC" -eq 0 ]; then
+                RESOLVED_ALIAS="$KEY_ALIAS"
+                RESOLVED_STORETYPE="$ST"
+                ANY_LIST_SUCCESS=1
+                echo "Provided ANDROID_KEY_ALIAS verified successfully (storetype=${ST:-AUTO})."
+                break
+              fi
+            done
+          fi
+
+          # 2) Otherwise/fallback: list keystore and parse alias from output.
+          if [ -z "$RESOLVED_ALIAS" ]; then
+            for ST in "" "JKS" "PKCS12"; do
+              LABEL="list_${ST:-AUTO}"
+              run_list "$ST" "" "$LABEL"
+              if [ "$LAST_KT_RC" -eq 0 ]; then
+                ANY_LIST_SUCCESS=1
+                CANDIDATE_ALIAS="$(extract_alias_from_list_output "$LAST_KT_OUT")"
+                if [ -n "$CANDIDATE_ALIAS" ]; then
+                  RESOLVED_ALIAS="$CANDIDATE_ALIAS"
+                  RESOLVED_STORETYPE="$ST"
+                  echo "Detected keystore alias from keytool output (storetype=${ST:-AUTO})."
+                  break
+                fi
+                # keytool succeeded but alias text was masked/unparseable; keep trying other storetypes only if needed.
+                echo "keytool -list succeeded (storetype=${ST:-AUTO}) but alias could not be parsed from output."
+              fi
+            done
+          fi
+
+          # 3) If list succeeded but alias was masked/unparseable and no provided alias worked, do not guess.
+          if [ -z "$RESOLVED_ALIAS" ]; then
+            echo "Failed to resolve a usable key alias from decoded keystore." >&2
+            echo "=== keytool diagnostics (no secrets) ===" >&2
             cat /tmp/keytool_list_attempts.log >&2 || true
             echo "=== end keytool diagnostics ===" >&2
-            echo "Possible causes: wrong ANDROID_KEYSTORE_PASSWORD, corrupted/non-keystore ANDROID_KEYSTORE_BASE64, or unsupported keystore format." >&2
+            if [ "$ANY_LIST_SUCCESS" -eq 1 ]; then
+              echo "keytool could read the keystore, but alias text was not parseable (possibly masked). Set ANDROID_KEY_ALIAS secret to the exact alias and rerun." >&2
+            else
+              echo "Possible causes: wrong ANDROID_KEYSTORE_PASSWORD, corrupted/non-keystore ANDROID_KEYSTORE_BASE64, or unsupported keystore format." >&2
+            fi
             exit 1
           fi
 
-          RESOLVED_ALIAS="$KEY_ALIAS"
-          if [ -z "$RESOLVED_ALIAS" ]; then
-            RESOLVED_ALIAS="$DETECTED_ALIAS"
-            echo "ANDROID_KEY_ALIAS was empty; using detected keystore alias."
-          elif [ "$RESOLVED_ALIAS" != "$DETECTED_ALIAS" ]; then
-            echo "ANDROID_KEY_ALIAS ('$RESOLVED_ALIAS') does not match keystore alias ('$DETECTED_ALIAS'); using detected alias."
-            RESOLVED_ALIAS="$DETECTED_ALIAS"
-          fi
-
           # Verify the selected key is readable (catches wrong key password / alias mismatch early).
-          if [ -n "$DETECTED_STORETYPE" ]; then
-            keytool -list -keystore "$RUNNER_TEMP/release.jks" -storetype "$DETECTED_STORETYPE" -alias "$RESOLVED_ALIAS" -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" >/tmp/keytool_alias_check.txt 2>/tmp/keytool_alias_check.err
+          if [ -n "$RESOLVED_STORETYPE" ]; then
+            keytool -list -keystore "$KS" -storetype "$RESOLVED_STORETYPE" -alias "$RESOLVED_ALIAS" -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" >/tmp/keytool_alias_check.txt 2>/tmp/keytool_alias_check.err
           else
-            keytool -list -keystore "$RUNNER_TEMP/release.jks" -alias "$RESOLVED_ALIAS" -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" >/tmp/keytool_alias_check.txt 2>/tmp/keytool_alias_check.err
+            keytool -list -keystore "$KS" -alias "$RESOLVED_ALIAS" -storepass "$STORE_PASSWORD" -keypass "$KEY_PASSWORD" >/tmp/keytool_alias_check.txt 2>/tmp/keytool_alias_check.err
           fi
           RC=$?
           if [ "$RC" -ne 0 ]; then
@@ -184,8 +232,8 @@ jobs:
             exit 1
           fi
 
-          echo "Resolved release key alias: $RESOLVED_ALIAS"
-          echo "KEYSTORE_PATH=$RUNNER_TEMP/release.jks" >> "$GITHUB_ENV"
+          echo "Resolved release key alias successfully (value not printed)."
+          echo "KEYSTORE_PATH=$KS" >> "$GITHUB_ENV"
           echo "STORE_PASSWORD=$STORE_PASSWORD" >> "$GITHUB_ENV"
           echo "KEY_PASSWORD=$KEY_PASSWORD" >> "$GITHUB_ENV"
           echo "KEY_ALIAS=$RESOLVED_ALIAS" >> "$GITHUB_ENV"
