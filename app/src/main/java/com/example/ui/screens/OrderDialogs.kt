@@ -15,6 +15,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.ContentCopy
@@ -98,26 +101,34 @@ fun AssignVendorPromptDialog(
     // The vendor field is where staff answer — open the keyboard for it right away so
     // typing ALWAYS works (the "manually likhne ka koi option nahi" fix).
     val vendorFieldFocus = remember { FocusRequester() }
+    val keyboardController = LocalSoftwareKeyboardController.current
     LaunchedEffect(prompt.submissionId) {
-        kotlinx.coroutines.delay(450) // let the dialog window settle first
-        runCatching { vendorFieldFocus.requestFocus() }
+        kotlinx.coroutines.delay(350) // let the dialog window settle first
+        runCatching {
+            vendorFieldFocus.requestFocus()
+            keyboardController?.show()
+        }
     }
 
     AlertDialog(
-        onDismissRequest = { if (!isSubmitting) onDismiss() },
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnBackPress = true, dismissOnClickOutside = false),
         containerColor = ShivamSurfaceCard,
         titleContentColor = ShivamSilverBright,
         textContentColor = ShivamSilverMid,
         title = {
             Text(
-                text = "Assign Vendor · વેન્ડર પસંદ કરો",
+                text = "વેન્ડર પસંદ કરો",
                 style = MaterialTheme.typography.titleLarge
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
                 Text(
-                    text = "Which vendor supplies \"${prompt.effectiveCompanyName}\"?\n(${prompt.effectiveCompanyName} કયા વેન્ડર પાસેથી આવે છે?)",
+                    text = "\"${prompt.effectiveCompanyName}\" કયા વેન્ડર પાસેથી આવે છે?",
                     style = MaterialTheme.typography.bodyMedium,
                     color = ShivamSilverBright
                 )
@@ -141,8 +152,8 @@ fun AssignVendorPromptDialog(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (isListening) "Listening… tap to stop"
-                        else "બોલો · Speak vendor name",
+                        text = if (isListening) "સાંભળી રહ્યો છું… બંધ કરવા ટૅપ કરો"
+                        else "બોલીને જવાબ આપો",
                         style = MaterialTheme.typography.labelLarge,
                         color = if (isListening) ShivamDangerCoral else ShivamSilverBright
                     )
@@ -154,7 +165,7 @@ fun AssignVendorPromptDialog(
                         vendorInput = it.take(80)
                         onTextTyped()
                     },
-                    label = { Text("Vendor / Party Name") },
+                    label = { Text("વેન્ડરનું નામ") },
                     singleLine = true,
                     colors = shivamTextFieldColors(),
                     modifier = Modifier
@@ -194,7 +205,7 @@ fun AssignVendorPromptDialog(
                             onPromptEdited(companyInput, productInput)
                             onTextTyped()
                         },
-                        label = { Text("Brand") },
+                        label = { Text("બ્રાન્ડ") },
                         singleLine = true,
                         colors = shivamTextFieldColors(),
                         modifier = Modifier
@@ -210,7 +221,7 @@ fun AssignVendorPromptDialog(
                             onTextTyped()
                         },
                         enabled = productEditable,
-                        label = { Text("Product") },
+                        label = { Text("પ્રોડક્ટ") },
                         singleLine = true,
                         colors = shivamTextFieldColors(),
                         modifier = Modifier
@@ -220,7 +231,7 @@ fun AssignVendorPromptDialog(
                 }
 
                 Text(
-                    text = "Adding: " + prompt.effectiveItems.joinToString(" · ") { "${it.productName} – ${it.quantity} ${it.unit}" },
+                    text = "ઉમેરાશે: " + prompt.effectiveItems.joinToString(" · ") { "${it.productName} – ${it.quantity} ${it.unit}" },
                     style = MaterialTheme.typography.labelMedium,
                     color = ShivamSilverMuted
                 )
@@ -236,12 +247,12 @@ fun AssignVendorPromptDialog(
                 ),
                 modifier = Modifier.testTag("confirm_assign_vendor_button")
             ) {
-                Text("Save & Add")
+                Text("સાચવો અને ઉમેરો")
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss, enabled = !isSubmitting) {
-                Text("Cancel", color = ShivamSilverMuted)
+                Text("રદ કરો", color = ShivamSilverMuted)
             }
         }
     )
@@ -272,13 +283,16 @@ fun ManualOrderEntryDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
         containerColor = ShivamSurfaceCard,
         titleContentColor = ShivamSilverBright,
-        title = { Text("Manual Order Entry / નવો ઓર્ડર") },
+        title = { Text("નવો ઓર્ડર લખો") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
                 OutlinedTextField(
                     value = company,
                     onValueChange = { company = it.take(80) },
-                    label = { Text("Company / Brand (e.g. Crazy Cat)") },
+                    label = { Text("કંપની / બ્રાન્ડ (દા.ત. Crazy Cat)") },
                     singleLine = true,
                     colors = shivamTextFieldColors(),
                     modifier = Modifier
@@ -322,7 +336,7 @@ fun ManualOrderEntryDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Auto-mapped Vendor: ${matchedMapping.vendorName}",
+                            text = "વેન્ડર આપોઆપ પસંદ થયો: ${matchedMapping.vendorName}",
                             color = ShivamSuccessGreen,
                             style = MaterialTheme.typography.labelMedium,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
@@ -332,7 +346,7 @@ fun ManualOrderEntryDialog(
                     OutlinedTextField(
                         value = vendor,
                         onValueChange = { vendor = it.take(80) },
-                        label = { Text("Vendor Name (saved permanently)") },
+                        label = { Text("વેન્ડરનું નામ (કાયમ સાચવાશે)") },
                         singleLine = true,
                         colors = shivamTextFieldColors(),
                         modifier = Modifier
@@ -366,7 +380,7 @@ fun ManualOrderEntryDialog(
                 OutlinedTextField(
                     value = product,
                     onValueChange = { product = it.take(120) },
-                    label = { Text("Product / Item (e.g. PIN No. 1)") },
+                    label = { Text("પ્રોડક્ટ / વસ્તુ (દા.ત. PIN No. 1)") },
                     singleLine = true,
                     colors = shivamTextFieldColors(),
                     modifier = Modifier
@@ -377,7 +391,7 @@ fun ManualOrderEntryDialog(
                 OutlinedTextField(
                     value = qtyText,
                     onValueChange = { raw -> qtyText = raw.filter { it.isDigit() }.take(6) },
-                    label = { Text("Quantity (e.g. 20)") },
+                    label = { Text("જથ્થો (દા.ત. 20)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     colors = shivamTextFieldColors(),
@@ -422,12 +436,12 @@ fun ManualOrderEntryDialog(
                 ),
                 modifier = Modifier.testTag("submit_manual_order_button")
             ) {
-                Text("Add to Order")
+                Text("ઓર્ડરમાં ઉમેરો")
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = ShivamSilverMuted)
+                Text("રદ કરો", color = ShivamSilverMuted)
             }
         }
     )
@@ -447,13 +461,13 @@ fun EditOrderItemDialog(
         onDismissRequest = onDismiss,
         containerColor = ShivamSurfaceCard,
         titleContentColor = ShivamSilverBright,
-        title = { Text("Edit Item • ${item.companyName}") },
+        title = { Text("વસ્તુ સુધારો • ${item.companyName}") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = productName,
                     onValueChange = { productName = it.take(120) },
-                    label = { Text("Product Name") },
+                    label = { Text("પ્રોડક્ટનું નામ") },
                     singleLine = true,
                     colors = shivamTextFieldColors(),
                     modifier = Modifier.fillMaxWidth()
@@ -461,7 +475,7 @@ fun EditOrderItemDialog(
                 OutlinedTextField(
                     value = qtyText,
                     onValueChange = { raw -> qtyText = raw.filter { it.isDigit() }.take(6) },
-                    label = { Text("Quantity") },
+                    label = { Text("જથ્થો") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     colors = shivamTextFieldColors(),
@@ -502,12 +516,12 @@ fun EditOrderItemDialog(
                     contentColor = ShivamOnAccent
                 )
             ) {
-                Text("Save Changes")
+                Text("ફેરફાર સાચવો")
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = ShivamSilverMuted)
+                Text("રદ કરો", color = ShivamSilverMuted)
             }
         }
     )
@@ -528,15 +542,18 @@ fun AddOrEditMappingDialog(
         containerColor = ShivamSurfaceCard,
         titleContentColor = ShivamSilverBright,
         title = {
-            Text(if (initialMapping == null) "Add Company → Vendor" else "Edit Mapping")
+            Text(if (initialMapping == null) "બ્રાન્ડ → વેન્ડર ઉમેરો" else "મેપિંગ સુધારો")
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState())
+            ) {
                 OutlinedTextField(
                     value = company,
                     onValueChange = { company = it.take(80) },
                     enabled = initialMapping == null,
-                    label = { Text("Company / Brand Name") },
+                    label = { Text("કંપની / બ્રાન્ડનું નામ") },
                     singleLine = true,
                     colors = shivamTextFieldColors(),
                     modifier = Modifier.fillMaxWidth()
@@ -544,7 +561,7 @@ fun AddOrEditMappingDialog(
                 OutlinedTextField(
                     value = vendor,
                     onValueChange = { vendor = it.take(80) },
-                    label = { Text("Supplying Vendor Name") },
+                    label = { Text("વેન્ડરનું નામ") },
                     singleLine = true,
                     colors = shivamTextFieldColors(),
                     modifier = Modifier.fillMaxWidth()
@@ -585,12 +602,12 @@ fun AddOrEditMappingDialog(
                     contentColor = ShivamOnAccent
                 )
             ) {
-                Text("Save Mapping")
+                Text("મેપિંગ સાચવો")
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancel", color = ShivamSilverMuted)
+                Text("રદ કરો", color = ShivamSilverMuted)
             }
         }
     )
@@ -615,11 +632,11 @@ fun TeamAndShopDialog(
         onDismissRequest = onDismiss,
         containerColor = ShivamSurfaceCard,
         titleContentColor = ShivamSilverBright,
-        title = { Text("Team & Shop Sync") },
+        title = { Text("ટીમ અને દુકાન") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "Signed in as $userName",
+                    text = "$userName તરીકે સાઇન ઇન",
                     style = MaterialTheme.typography.bodySmall,
                     color = ShivamSilverMuted
                 )
@@ -644,13 +661,13 @@ fun TeamAndShopDialog(
                             color = ShivamSilverBright
                         )
                         Text(
-                            text = "${workspace.memberUids.size} connected phone(s)",
+                            text = "${workspace.memberUids.size} ફોન જોડાયેલા",
                             style = MaterialTheme.typography.bodySmall,
                             color = ShivamSuccessGreen
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "SHOP JOIN CODE",
+                            text = "દુકાન જોડાણ કોડ",
                             style = MaterialTheme.typography.labelSmall,
                             color = ShivamSilverMuted
                         )
@@ -684,7 +701,7 @@ fun TeamAndShopDialog(
                             ) {
                                 Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Share")
+                                Text("શેર કરો")
                             }
                         }
                     }
@@ -692,7 +709,7 @@ fun TeamAndShopDialog(
 
                 if (allWorkspaces.size > 1) {
                     Text(
-                        text = "Switch Shop:",
+                        text = "દુકાન બદલો:",
                         style = MaterialTheme.typography.labelMedium,
                         color = ShivamSilverMuted
                     )
@@ -724,7 +741,7 @@ fun TeamAndShopDialog(
                     OutlinedTextField(
                         value = joinCode,
                         onValueChange = { raw -> joinCode = raw.uppercase().filter { it.isLetterOrDigit() }.take(6) },
-                        label = { Text("Join Shop Code") },
+                        label = { Text("દુકાન કોડ") },
                         singleLine = true,
                         colors = shivamTextFieldColors(),
                         modifier = Modifier.weight(1f)
@@ -762,13 +779,13 @@ fun TeamAndShopDialog(
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text("Sign Out", color = MaterialTheme.colorScheme.error)
+                    Text("સાઇન આઉટ", color = MaterialTheme.colorScheme.error)
                 }
             }
         },
         confirmButton = {
             TextButton(onClick = onDismiss) {
-                Text("Close", color = ShivamAccentCyan)
+                Text("બંધ કરો", color = ShivamAccentCyan)
             }
         }
     )

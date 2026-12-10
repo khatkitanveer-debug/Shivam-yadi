@@ -196,7 +196,7 @@ fun HomeVoiceScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "VENDOR PENDING ORDERS",
+                    text = "વેન્ડરના બાકી ઓર્ડર",
                     style = MaterialTheme.typography.labelLarge,
                     color = ShivamSilverMid
                 )
@@ -206,7 +206,7 @@ fun HomeVoiceScreen(
                     border = BorderStroke(1.dp, ShivamBorderSubtle)
                 ) {
                     Text(
-                        text = "${vendorSummaries.size} Vendors • $totalPendingItems Items",
+                        text = "${vendorSummaries.size} વેન્ડર • $totalPendingItems વસ્તુ",
                         style = MaterialTheme.typography.labelSmall,
                         color = ShivamAccentCyan,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
@@ -364,7 +364,7 @@ private fun VoiceHeroCard(
                         onValueChange = onTypedCommandChanged,
                         placeholder = {
                             Text(
-                                text = "e.g. Crazy Cat PIN 1, 20 box…",
+                                text = "દા.ત. Crazy Cat PIN 1, 20 box…",
                                 style = MaterialTheme.typography.bodySmall,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -522,7 +522,7 @@ private fun VendorOrderSummaryCard(
                             overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "${summary.totalItemCount} item(s) • ${summary.unitSummary}",
+                            text = "${summary.totalItemCount} વસ્તુ • ${summary.unitSummary}",
                             style = MaterialTheme.typography.bodySmall,
                             color = ShivamAccentCyan,
                             maxLines = 1,
@@ -578,7 +578,7 @@ private fun VendorOrderSummaryCard(
                         }
                         if (group.items.size > 3) {
                             Text(
-                                text = "+${group.items.size - 3} more item(s)…",
+                                text = "+${group.items.size - 3} વસ્તુ વધુ…",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = ShivamAccentCyan
                             )
@@ -589,7 +589,7 @@ private fun VendorOrderSummaryCard(
 
             if (summary.companyGroups.size > 2) {
                 Text(
-                    text = "+${summary.companyGroups.size - 2} more brand(s) in this vendor list",
+                    text = "+${summary.companyGroups.size - 2} બ્રાન્ડ વધુ…",
                     style = MaterialTheme.typography.labelSmall,
                     color = ShivamSilverMuted
                 )
@@ -611,7 +611,7 @@ private fun VendorOrderSummaryCard(
                     )
                     Spacer(modifier = Modifier.width(4.dp))
                     Text(
-                        text = summary.lastUpdatedByName.ifBlank { "Team" },
+                        text = summary.lastUpdatedByName.ifBlank { "ટીમ" },
                         style = MaterialTheme.typography.labelSmall,
                         color = ShivamSilverMuted
                     )
@@ -652,7 +652,7 @@ private fun EmptyVendorOrdersCard(
             )
             Spacer(modifier = Modifier.height(10.dp))
             Text(
-                text = if (hasQuery) "No Matching Pending Orders" else "No Pending Vendor Orders Yet",
+                text = if (hasQuery) "મળતા ઓર્ડર નથી" else "હજી કોઈ બાકી ઓર્ડર નથી",
                 style = MaterialTheme.typography.titleMedium,
                 color = ShivamSilverBright,
                 textAlign = TextAlign.Center
@@ -660,9 +660,9 @@ private fun EmptyVendorOrdersCard(
             Spacer(modifier = Modifier.height(6.dp))
             Text(
                 text = if (hasQuery) {
-                    "Try a different vendor, company, or product name."
+                    "બીજું વેન્ડર, કંપની અથવા પ્રોડક્ટ નામ લખી જુઓ."
                 } else {
-                    "Tap the large mic above and speak:\n\"Crazy Cat PIN number 1, 20 box. PIN number 2, 40 box.\""
+                    "ઉપર માઇક દબાવીને બોલો:\n\"Crazy Cat PIN number 1, 20 box. PIN number 2, 40 box.\""
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = ShivamSilverMuted,
@@ -674,7 +674,7 @@ private fun EmptyVendorOrdersCard(
                     onClick = onClearSearch,
                     border = BorderStroke(1.dp, ShivamAccentCyan)
                 ) {
-                    Text("Show All Vendors", color = ShivamAccentCyan)
+                    Text("બધા વેન્ડર બતાવો", color = ShivamAccentCyan)
                 }
             } else {
                 OutlinedButton(
@@ -682,7 +682,7 @@ private fun EmptyVendorOrdersCard(
                     border = BorderStroke(1.dp, ShivamBorderSilver),
                     modifier = Modifier.testTag("try_sample_voice_command_button")
                 ) {
-                    Text("Try Example: Crazy Cat Order", color = ShivamAccentCyan)
+                    Text("ઉદાહરણ: Crazy Cat ઓર્ડર", color = ShivamAccentCyan)
                 }
             }
         }

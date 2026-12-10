@@ -116,8 +116,17 @@ object SpeechText {
     /** Rewrites written text into the way a human would SAY it, so TTS reads names/shortcuts naturally. */
     fun expandForSpeech(text: String): String {
         var out = text
+        // Symbols that engines read badly or skip entirely.
+        out = out.replace("₹", " rupees ")
+            .replace("$", " rupees ")
+            .replace("%", " percent ")
+            .replace("&", " and ")
+            .replace("M/s.", "messrs ")
+            .replace("M/s", "messrs ")
+            .replace(Regex("(?i)\\bpvt\\.?\\s*ltd\\.?"), "private limited")
         out = out.replace(Regex("(?i)\\bpin\\s*(no\\.?|number|num)?\\s*(\\d+)\\b"), "PIN number $2")
         out = out.replace(Regex("(?i)\\b(no\\.?|num)\\s*(\\d+)\\b"), "number $2")
+        out = out.replace(Regex("(?i)\\b(no\\.|nos\\.)\\s*"), "number ")
         // unit/quantity shorthand
         out = out.replace(Regex("(?i)\\b(\\d+)\\s*kg\\b"), "$1 kilo")
         out = out.replace(Regex("(?i)\\b(\\d+)\\s*gm\\b"), "$1 gram")
@@ -156,8 +165,8 @@ object SpeechText {
     fun orderAddedReply(language: String, summary: String): String {
         val r = repliesFor(language)
         return when (language) {
-            LANG_GUJARATI -> "${r.ok}, $summary ઉમેરાઈ ગયું."
-            LANG_HINDI -> "${r.ok}, $summary ${r.added}."
+            LANG_GUJARATI -> "જી, $summary ઉમેરાઈ ગયું."
+            LANG_HINDI -> "जी, $summary ${r.added}."
             else -> "${r.ok}, $summary ${r.added}."
         }
     }
@@ -165,9 +174,9 @@ object SpeechText {
     /** Vendor question spoken for an unmapped brand, in the user's language. */
     fun vendorQuestionReply(language: String, about: String): String {
         val r = repliesFor(language)
-        return if (language == LANG_GUJARATI) "$about ${r.question} ${r.speakOrType}."
-        else if (language == LANG_HINDI) "$about ${r.question} ${r.speakOrType}."
-        else "$about ${r.question} ${r.speakOrType}."
+        return if (language == LANG_GUJARATI) "બોલો, $about ${r.question}"
+        else if (language == LANG_HINDI) "बोलिए, $about ${r.question}"
+        else "$about ${r.question}"
     }
 
     /** Vendor mapping saved confirmation. */

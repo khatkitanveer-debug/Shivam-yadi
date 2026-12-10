@@ -4,6 +4,7 @@ import com.example.core.LocalVoiceCommandParser
 import com.example.core.SpeechText
 import com.example.data.VoiceIntent
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -95,6 +96,46 @@ class SpeechTextAndNumbersTest {
         val segments = SpeechText.splitByScript("Order जोड़ा gaya")
         assertTrue(segments.any { it.script == SpeechText.SCRIPT_DEVANAGARI })
         assertTrue(segments.any { it.script == SpeechText.SCRIPT_LATIN })
+    }
+
+
+    @Test
+    fun `symbols and company suffixes are spoken naturally`() {
+        assertTrue(SpeechText.expandForSpeech("₹ 500").contains("rupees"))
+        assertTrue(SpeechText.expandForSpeech("20%").contains("percent"))
+        assertTrue(SpeechText.expandForSpeech("M/s Beauty People").contains("messrs"))
+        assertTrue(SpeechText.expandForSpeech("ABC Pvt Ltd").contains("private limited"))
+    }
+
+    @Test
+    fun `vendor question sounds friendly and stays short`() {
+        val gu = SpeechText.vendorQuestionReply(SpeechText.LANG_GUJARATI, "Crazy")
+        assertTrue(gu.contains("બોલો"))
+        assertTrue(gu.contains("Crazy"))
+        assertFalse(gu.contains("\n"))
+    }
+
+    @Test
+    fun `hindi and gujarati command verbs are understood`() {
+        val hi = LocalVoiceCommandParser.parse("beauty people kajal जोड़ो", emptyList(), emptyList())
+        assertEquals(VoiceIntent.ADD_ORDER, hi.intent)
+        assertEquals("beauty people", hi.items[0].companyName)
+        assertEquals("kajal", hi.items[0].productName)
+
+        val gu = LocalVoiceCommandParser.parse("crazy cat pin 1 ઉમેરો", emptyList(), emptyList())
+        assertEquals(VoiceIntent.ADD_ORDER, gu.intent)
+        assertEquals("crazy cat", gu.items[0].companyName)
+        // Index digit stays part of the product name; standardised form is PIN No. 1.
+        assertEquals("PIN No. 1", gu.items[0].productName)
+        assertEquals(1L, gu.items[0].quantity)
+    }
+
+    @Test
+    fun `hindi units like peti and darjan parse`() {
+        val result = LocalVoiceCommandParser.parse("crazy cat pin 1 das peti", emptyList(), emptyList())
+        assertEquals(VoiceIntent.ADD_ORDER, result.intent)
+        assertEquals(10L, result.items[0].quantity)
+        assertEquals("Carton", result.items[0].unit)
     }
 
     @Test

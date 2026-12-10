@@ -12,7 +12,9 @@ import com.example.data.VoiceIntent
 object LocalVoiceCommandParser {
 
     private val showAllPhrases = listOf(
-        "show all", "all orders", "all order", "sab order", "sab dikhao", "badha order", "badha dikhao", "બધા ઓર્ડર", "सब ऑर्डर"
+        "show all", "all orders", "all order", "sab order", "sab dikhao", "badha order", "badha dikhao",
+        "બધા ઓર્ડર", "બધા ઓર્ડર બતાવો", "બધું બતાવો", "ઓર્ડર બતાવો",
+        "सब ऑर्डर", "सारे ऑर्डर", "सब दिखाओ", "ऑर्डर दिखाओ"
     )
 
     fun parse(
@@ -84,10 +86,14 @@ object LocalVoiceCommandParser {
         "કરો", "કરજો", "કરવું", "ઉમેરો", "ઉમેરી", "નાખો", "મોકલો", "લખો", "જોઈએ", "આપો", "આપી", "કરે",
         "નાખજો", "નાખી", "દેજો", "દે", "આપજો", "ભેજી", "બોલ", "બોલો", "લખજો", "કરી", "કરવા",
         "માંગજો", "મોકલજો", "કરીદો", "આવે", "આવી",
+        "ઉમેરો", "ઉમેરી", "ઉમેરીઆપો", "ઉમેરીદો", "નાખો", "નાખી", "નાખીઆપો",
+        "મૂકો", "મૂકી", "મૂકીઆપો", "ભેજો", "ભેજી", "આપો", "આપી", "કરો", "કરી",
+        "જોડો", "જોડી", "જોડીઆપો", "લખો", "લખી", "લખીઆપો", "હવે", "થી", "ના", "ની", "નો",
         // Hindi script verbs
         "करो", "करदो", "डालो", "डालदो", "भेजो", "चाहिए", "लिखो", "मंगवाओ", "कर", "दो", "दे",
         "मांगो", "देजो", "देदो", "भेजदो", "बताओ", "बतादो", "कीजिए", "बोलो", "लिखदो", "डाल",
-        "मंगाओ", "लिखदो", "करवा", "दीजिए", "बोलिए", "लिखिए", "डालिए"
+        "मंगाओ", "लिखदो", "करवा", "दीजिए", "बोलिए", "लिखिए", "डालिए",
+        "जोड़ो", "जोड़", "जोड़दो", "जोड़ा", "जोड़ी", "मिलाओ", "मिलाइए", "अब", "के", "की", "का", "को", "में", "पर", "से", "ने"
     )
 
     /** True when the token contains a digit (quantity fragments like "20", "500gm"). */
@@ -97,8 +103,9 @@ object LocalVoiceCommandParser {
     private val unitWords = setOf(
         "box", "boxes", "pcs", "pc", "piece", "pieces", "doz", "dozen", "carton", "ctn",
         "packet", "pkt", "pack", "kg", "kilo", "set", "bag", "unit", "number",
-        "બોક્સ", "પીસ", "ડઝન", "પેટી", "પેકેટ", "બોરી", "કિલો", "સેટ",
-        "बॉक्स", "पीस", "दर्जन", "पेटी", "पैकेट", "बोरी", "किलो", "सेट"
+        "peti", "petti", "baksa", "baksa", "dabba", "dibba", "bori", "bora", "darjan", "darzan", "paket",
+        "બોક્સ", "પીસ", "ડઝન", "પેટી", "પેકેટ", "બોરી", "કિલો", "સેટ", "ડબ્બો", "બસ્તા",
+        "बॉक्स", "पीस", "दर्जन", "पेटी", "पैकेट", "बोरी", "किलो", "सेट", "डब्बा", "बोरा"
     )
 
     /**
@@ -206,12 +213,19 @@ object LocalVoiceCommandParser {
         companyAliases: Map<String, String>,
         vendorAliases: Map<String, String>
     ): ParsedVoiceCommand? {
-        val searchMarkers = listOf("ka order", "ki order", "nu order", "no order", "order batao", "order batavo", "order dikhao", "show order", "search ", "find ", "kidhar", "kya hai")
+        val searchMarkers = listOf(
+            "ka order", "ki order", "nu order", "no order", "order batao", "order batavo",
+            "order dikhao", "show order", "search ", "find ", "kidhar", "kya hai",
+            "ઓર્ડર બતાવો", "ઓર્ડર દેખાડો", "બતાવો", "દેખાડો", "શોધો", "ક્યાં છે",
+            "ऑर्डर बताओ", "ऑर्डर दिखाओ", "दिखाओ", "दिखाइए", "बताओ", "बताइए", "शोधो", "कहाँ है", "कहां है"
+        )
         val looksLikeSearch = searchMarkers.any { lower.contains(it) } || lower.startsWith("show ") || lower.startsWith("search ")
         if (!looksLikeSearch) return null
 
         val cleaned = raw
             .replace(Regex("(?i)\\b(show|search|find|order|ka|ki|ke|nu|no|batao|batavo|dikhao|please|kya|hai|kidhar|list)\\b"), " ")
+            .replace(Regex("(ઓર્ડર|બતાવો|દેખાડો|શોધો|ક્યાં|છે|બધા|લિસ્ટ)"), " ")
+            .replace(Regex("(ऑर्डर|दिखाओ|दिखाइए|बताओ|बताइए|शोधो|कहाँ|कहां|सब|लिस्ट)"), " ")
             .replace(Regex("[?।|]+"), " ")
             .replace(Regex("\\s+"), " ")
             .trim()
@@ -309,9 +323,20 @@ object LocalVoiceCommandParser {
             // No quantity spoken: "Beauty People kajal add karo" → add with qty 1.
             return parseQtyLessSegment(trimmed, lastCompany, knownCompanies, companyAliases)
         }
-        val beforeQty = m.groupValues[1].trim().trim(',', '-', ':')
-        val qty = m.groupValues[2].toLongOrNull()?.coerceIn(1L, 1_000_000L) ?: return null
-        val unit = TextNormalizer.normalizeUnit(m.groupValues[3].ifBlank { "Box" })
+        val trailingUnitWord = m.groupValues[3].trim()
+        var beforeQty = m.groupValues[1].trim().trim(',', '-', ':')
+        var qty = m.groupValues[2].toLongOrNull()?.coerceIn(1L, 1_000_000L) ?: return null
+
+        // A bare trailing number right after an indexed-product marker is part of the
+        // PRODUCT NAME ("crazy cat pin 1" → product "pin 1"), not a quantity — UNLESS a
+        // unit word follows it ("crazy cat pin 1 20 box" → pin 1 × 20 Box). Without this,
+        // Gujarati/Hindi verb endings like "… ઉમેરો / जोड़ो" swallow the index digit.
+        if (trailingUnitWord.isBlank() && productIndexMarkerRegex.containsMatchIn(beforeQty)) {
+            beforeQty = "$beforeQty $qty"
+            qty = 1L
+        }
+
+        val unit = TextNormalizer.normalizeUnit(trailingUnitWord.ifBlank { "Box" })
         if (beforeQty.isBlank()) return null
 
         val (company, product) = splitCompanyAndProduct(beforeQty, lastCompany, knownCompanies, companyAliases)
@@ -319,7 +344,16 @@ object LocalVoiceCommandParser {
         return ParsedOrderLine(company, normalizeProduct(product), qty, unit)
     }
 
-    private val qtyLessAddRegex = Regex("(?i)\\b(add karo|add kar do|add kar|add|karo|kar do|daalo|dalo|daal do|maaldo|mal do)\\b")
+    /** Indexed-product markers a trailing index digit can attach to ("PIN No. 1", "shade 2"). */
+    private val productIndexMarkerRegex = Regex(
+        "(?i)(pin|no|nos|num|number|model|shade|code|series|size|variant|pack|kaata|કટા|નંબર|नंबर|नं)$"
+    )
+
+    private val qtyLessAddRegex = Regex(
+        "(?i)\\b(add karo|add kar do|add kar|add|karo|kar do|daalo|dalo|daal do|maaldo|mal do|" +
+            "jodo|jod do|jod|bhejo|bhej do|mango|mang do|chahiye|chahiya|ઉમેરો|ઉમેરી|ઉમેરીઆપો|નાખો|નાખી|" +
+            "મૂકો|મૂકી|આપો|આપી|કરો|કરી|જોડો|જોડી|ભેજો|ભેજી|जोड़ो|जोड़दो|डालो|डालदो|करो|करदो|दो|दे)\\b"
+    )
 
     private fun parseQtyLessSegment(
         segment: String,

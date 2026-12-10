@@ -261,6 +261,8 @@ private fun AuthenticatedShivamApp(
 
     fun resolveVoiceLocale(): String {
         lastVoiceLocale?.let { return it }
+        // Each staff member keeps their own remembered speaking language on this phone.
+        com.example.core.VoiceProfile.localeFor(context, currentUserId)?.let { return it }
         context.getSharedPreferences("voice_prefs", Context.MODE_PRIVATE)
             .getString("last_good_locale", null)
             ?.takeIf { it.isNotBlank() }
@@ -290,6 +292,14 @@ private fun AuthenticatedShivamApp(
             onPartialResult = { viewModel.onVoicePartialResult(it) },
             onFinalResult = { spoken ->
                 lastVoiceLocale?.let { rememberVoiceLocale(it) }
+                val usedLocale = lastVoiceLocale ?: resolveVoiceLocale()
+                lastVoiceLocale = usedLocale
+                com.example.core.VoiceProfile.rememberLocale(context, currentUserId, usedLocale)
+                com.example.core.VoiceProfile.rememberReplyLanguage(
+                    context,
+                    currentUserId,
+                    com.example.core.SpeechText.detectLanguage(spoken)
+                )
                 // While a vendor prompt is open, the next spoken words ARE the vendor answer.
                 if (viewModel.uiState.value.pendingMappingQueue.isNotEmpty()) {
                     viewModel.answerVendorPromptWithVoice(spoken)

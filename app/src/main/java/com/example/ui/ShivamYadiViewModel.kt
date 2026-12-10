@@ -21,6 +21,7 @@ import com.example.data.VoiceCommandAiService
 import com.example.data.VoiceIntent
 import com.example.data.Workspace
 import com.example.core.LocalVoiceCommandParser
+import com.example.core.VoiceProfile
 import com.example.core.VoiceVocabulary
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
@@ -51,10 +52,10 @@ enum class HomeTab {
 }
 
 enum class SearchScope(val label: String) {
-    ALL("All"),
-    VENDOR("Vendor"),
-    COMPANY("Company"),
-    PRODUCT("Product")
+    ALL("બધા"),
+    VENDOR("વેન્ડર"),
+    COMPANY("કંપની"),
+    PRODUCT("પ્રોડક્ટ")
 }
 
 sealed interface VoiceUiStatus {
@@ -102,7 +103,13 @@ class ShivamYadiViewModel(
     val currentUserName: String
 ) : ViewModel() {
 
-    private val _uiState = MutableStateFlow(ShivamUiState())
+    private val _uiState = MutableStateFlow(
+        ShivamUiState(
+            // Each staff member is answered in the language they last used on this phone.
+            replyLanguage = VoiceProfile.replyLanguageFor(appContext, currentUserId)
+                ?: SpeechText.LANG_GUJARATI
+        )
+    )
     val uiState: StateFlow<ShivamUiState> = _uiState.asStateFlow()
 
     // Duplicate submission protection: normalized utterance window + in-flight command lock + prompt dedupe.
@@ -1080,7 +1087,11 @@ class ShivamYadiViewModel(
 
     fun dismissCurrentMappingPrompt() {
         _uiState.update { state ->
-            state.copy(pendingMappingQueue = state.pendingMappingQueue.drop(1))
+            // Dismissing must never leave the UI stuck in a submitting state (back button fix).
+            state.copy(
+                pendingMappingQueue = state.pendingMappingQueue.drop(1),
+                isSubmitting = false
+            )
         }
     }
 
