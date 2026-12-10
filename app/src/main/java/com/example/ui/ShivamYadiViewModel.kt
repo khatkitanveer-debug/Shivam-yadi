@@ -5,6 +5,7 @@ import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.core.TextNormalizer
+import com.example.core.SpeechText
 import com.example.data.CompanyMapping
 import com.example.data.CompanyOrderGroup
 import com.example.data.CommandParseSource
@@ -76,7 +77,9 @@ data class ShivamUiState(
     val errorMessage: String? = null,
     val showMicSettingsAction: Boolean = false,
     val lastSpokenTranscript: String = "",
-    val ttsSpeak: String? = null
+    val ttsSpeak: String? = null,
+    /** Language the user last spoke ("gu"/"hi"/"en") — the app replies in the SAME language. */
+    val replyLanguage: String = SpeechText.LANG_GUJARATI
 )
 
 data class WorkspaceDataBundle(
@@ -455,7 +458,15 @@ class ShivamYadiViewModel(
     }
 
     fun onVoiceError(message: String) {
-        _uiState.update { it.copy(voiceStatus = VoiceUiStatus.Idle, errorMessage = message, showMicSettingsAction = false) }
+        _uiState.update {
+            it.copy(
+                voiceStatus = VoiceUiStatus.Idle,
+                errorMessage = message,
+                showMicSettingsAction = false,
+                // Friendly spoken apology in the language the user was speaking.
+                ttsSpeak = SpeechText.notUnderstoodReply(it.replyLanguage)
+            )
+        }
     }
 
     /** Mic tapped to stop early: show instant "Processing" state while the result finalizes. */
@@ -556,6 +567,8 @@ class ShivamYadiViewModel(
         if (utterance.isBlank()) return
         val workspace = workspaceBundle.value.activeWorkspace ?: return
 
+        // Reply in the language the user just spoke (Gujarati / Hindi / Hinglish).
+        val replyLang = SpeechText.detectLanguage(utterance)
         val normalized = utterance.lowercase().replace(Regex("\\s+"), " ").trim()
         if (!markCommandStarted(normalized, fingerprint = "utterance:$normalized")) {
             _uiState.update {
@@ -572,6 +585,7 @@ class ShivamYadiViewModel(
                 it.copy(
                     voiceStatus = VoiceUiStatus.Processing(utterance),
                     lastSpokenTranscript = utterance,
+                    replyLanguage = replyLang,
                     errorMessage = null,
                     bannerMessage = null
                 )
@@ -659,7 +673,7 @@ class ShivamYadiViewModel(
                                 it.copy(
                                     voiceStatus = VoiceUiStatus.Idle,
                                     errorMessage = parsed.assistantNote.ifBlank {
-                                        "સમજાયું નથી. આ રીતે બોલો: 'Crazy Cat PIN number 1, 20 box' અથવા 'Beauty People nail'."
+                                        SpeechText.couldNotParseReply(_uiState.value.replyLanguage)
                                     }
                                 )
                             }
@@ -841,16 +855,25 @@ class ShivamYadiViewModel(
             )
         }
 
+        // Friendly spoken reply: when a vendor must be asked, the QUESTION is spoken
+        // ("Crazy Cat — કયા વેન્ડર પાસેથી આવે છે?"); otherwise the add is confirmed.
+        val replyLang = _uiState.value.replyLanguage
+        val spokenSummary = if (addedSummaries.isNotEmpty()) addedSummaries.joinToString(", ") else ""
         _uiState.update { state ->
+            val question = unmappedPrompts.firstOrNull()?.let { prompt ->
+                SpeechText.vendorQuestionReply(replyLang, prompt.effectiveCompanyName)
+            }
             state.copy(
                 isSubmitting = false,
                 voiceStatus = VoiceUiStatus.Idle,
                 bannerMessage = if (addedSummaries.isNotEmpty()) {
                     "Added: ${addedSummaries.joinToString(" | ")}"
                 } else state.bannerMessage,
-                ttsSpeak = if (addedSummaries.isNotEmpty()) {
-                    "Order add thai gayu. ${addedSummaries.joinToString(". ")}"
-                } else state.ttsSpeak
+                ttsSpeak = when {
+                    question != null -> question
+                    spokenSummary.isNotBlank() -> SpeechText.orderAddedReply(replyLang, spokenSummary)
+                    else -> state.ttsSpeak
+                }
             )
         }
         enqueueMappingPromptsDeduped(unmappedPrompts)
@@ -919,11 +942,17 @@ class ShivamYadiViewModel(
                     _uiState.update { state ->
                         val remaining = state.pendingMappingQueue.drop(1)
                             .filterNot { it.companyKey == currentPrompt.companyKey && it.submissionId == currentPrompt.submissionId }
+                        val isNewVendor = knownVendors.value.none { it.equals(cleanVendor, ignoreCase = true) }
                         state.copy(
                             isSubmitting = false,
                             pendingMappingQueue = remaining,
                             bannerMessage = "Mapped $correctedCompany → $cleanVendor & added $count item(s)!",
-                            ttsSpeak = state.ttsSpeak ?: "$correctedCompany હવે $cleanVendor પાસે જશે. ઓર્ડર ઉમેરાઈ ગયું."
+                            ttsSpeak = state.ttsSpeak ?: SpeechText.vendorMappedReply(
+                                state.replyLanguage,
+                                correctedCompany,
+                                cleanVendor,
+                                isNewVendor
+                            )
                         )
                     }
                 },
@@ -966,10 +995,12 @@ class ShivamYadiViewModel(
     }
 
     /**
-     * Voice answer to the vendor prompt: the app asked "<Company> kis vendor se aati hai?"
-     * and staff replied by speaking. Fuzzy/alias matching resolves known vendors; an unknown
-     * spoken name becomes a NEW vendor automatically. Both company and vendor aliases are
-     * learned so next time recognition is instant.
+     * Voice answer to the vendor prompt: the app asked "<Company> કયા વેન્ડર પાસેથી આવે છે?"
+     * and staff replied by speaking. HYBRID resolution: local fuzzy/alias match first (instant,
+     * free), then the free-quota AI as a second opinion for heavily-garbled names
+     * ("beauty berry" → "Beauty People"). Every resolution is LEARNED as an alias so next
+     * time the local match resolves instantly — this is how the app keeps training itself.
+     * An unknown spoken name becomes a NEW vendor automatically.
      */
     fun answerVendorPromptWithVoice(spoken: String) {
         val raw = spoken.trim()
@@ -981,36 +1012,70 @@ class ShivamYadiViewModel(
         val workspace = workspaceBundle.value.activeWorkspace ?: return
         if (_uiState.value.isSubmitting) return
 
-        val vendors = knownVendors.value
-        val vendorAliases = VoiceVocabulary.vendorAliases(appContext, workspace.id)
-        val matched = VoiceVocabulary.matchTerm(raw, vendors, vendorAliases)
-        val isNewVendor = matched == null
-        val chosen = matched ?: TextNormalizer.normalizeDisplay(raw, 80)
-        if (chosen.isBlank()) return
-
-        // Learn: this spoken vendor form → canonical vendor name.
-        if (workspace.id.isNotBlank()) {
-            VoiceVocabulary.learnVendor(appContext, workspace.id, raw, chosen)
-            // Learn: how the company name was actually pronounced in the original command,
-            // using the (possibly staff-corrected) brand so "buti pipal" → "Beauty People" sticks.
-            VoiceVocabulary.learnCompaniesFromUtterance(
-                appContext,
-                workspace.id,
-                _uiState.value.lastSpokenTranscript,
-                listOf(prompt.effectiveCompanyName)
-            )
-        }
-
+        // The answer's language may differ from the order command; reply in the answer's language.
         _uiState.update {
-            it.copy(
-                ttsSpeak = if (isNewVendor) {
-                    "નવો વેન્ડર $chosen ઉમેરાયો. ${prompt.effectiveCompanyName} હવે $chosen પાસે જશે."
-                } else {
-                    "${prompt.effectiveCompanyName} હવે $chosen પાસે જશે."
-                }
-            )
+            it.copy(replyLanguage = SpeechText.detectLanguage(raw), voiceStatus = VoiceUiStatus.Processing(raw))
         }
-        confirmVendorForQueuedCompany(chosen)
+
+        viewModelScope.launch {
+            val vendors = knownVendors.value
+            val vendorAliases = if (workspace.id.isNotBlank()) VoiceVocabulary.vendorAliases(appContext, workspace.id) else emptyMap()
+            val localMatch = VoiceVocabulary.matchTerm(raw, vendors, vendorAliases)
+
+            val chosen: String
+            val isNewVendor: Boolean
+            if (localMatch != null) {
+                chosen = localMatch
+                isNewVendor = false
+            } else {
+                // Free-quota AI second opinion before creating a new vendor (5-10 cmds/day → quota is plenty).
+                val ai = if (vendors.isNotEmpty()) {
+                    try {
+                        aiService.resolveVendorAnswer(raw, vendors)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        null
+                    }
+                } else null
+                val aiExisting = ai?.takeIf { it.decision == "EXISTING" }?.vendorName
+                    ?.takeIf { aiName -> vendors.any { it.equals(aiName, ignoreCase = true) } }
+                if (aiExisting != null) {
+                    chosen = aiExisting
+                    isNewVendor = false
+                } else {
+                    chosen = TextNormalizer.normalizeDisplay(ai?.vendorName ?: raw, 80)
+                    isNewVendor = true
+                }
+            }
+            if (chosen.isBlank()) {
+                _uiState.update { it.copy(voiceStatus = VoiceUiStatus.Idle) }
+                return@launch
+            }
+
+            // Learn: this spoken vendor form → canonical vendor name (self-training memory).
+            if (workspace.id.isNotBlank()) {
+                VoiceVocabulary.learnVendor(appContext, workspace.id, raw, chosen)
+                VoiceVocabulary.learnCompaniesFromUtterance(
+                    appContext,
+                    workspace.id,
+                    _uiState.value.lastSpokenTranscript,
+                    listOf(prompt.effectiveCompanyName)
+                )
+            }
+
+            _uiState.update {
+                it.copy(
+                    ttsSpeak = SpeechText.vendorMappedReply(
+                        _uiState.value.replyLanguage,
+                        prompt.effectiveCompanyName,
+                        chosen,
+                        isNewVendor
+                    )
+                )
+            }
+            confirmVendorForQueuedCompany(chosen)
+        }
     }
 
     fun dismissCurrentMappingPrompt() {
@@ -1054,7 +1119,12 @@ class ShivamYadiViewModel(
             val submissionId = TextNormalizer.generateSubmissionId()
 
             if (resolvedVendor.isBlank()) {
-                _uiState.update { state -> state.copy(isSubmitting = false) }
+                _uiState.update { state ->
+                    state.copy(
+                        isSubmitting = false,
+                        ttsSpeak = SpeechText.vendorQuestionReply(state.replyLanguage, cleanCompany)
+                    )
+                }
                 enqueueMappingPromptsDeduped(
                     listOf(
                         PendingMappingPrompt(

@@ -192,6 +192,12 @@ class VoiceRecognizerManager(
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, localeTag)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                // Understand words spoken in ANY language (English/Gujarati/Hindi mixed):
+                // newer Google speech services auto-switch languages mid-sentence; older
+                // builds simply ignore these extras.
+                putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
+                // Extra is a plain string key: newer Google speech builds honor it, older ones ignore it.
+                putExtra("android.speech.extra.LANGUAGE_SWITCH_MAX_SWITCH_TIME_MS", 30_000L)
                 // Shorter silences = faster "stop → response". (2200/1800 felt like a hang.)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)

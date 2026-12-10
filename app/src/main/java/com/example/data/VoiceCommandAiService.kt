@@ -23,6 +23,7 @@ import org.json.JSONObject
 private const val AI_TAG = "VoiceCommandAiService"
 private const val PRIMARY_TIMEOUT_MS = 10_000L
 private const val FALLBACK_TIMEOUT_MS = 12_000L
+private const val VENDOR_RESOLVE_TIMEOUT_MS = 7_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -125,7 +126,7 @@ class VoiceCommandAiService {
 
     private val primaryModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-4-hydrogen",
+            modelName = "gemini-2.5-flash-lite",
             generationConfig = buildConfig(ThinkingLevel.LOW),
             systemInstruction = systemPrompt
         )
@@ -133,7 +134,7 @@ class VoiceCommandAiService {
 
     private val fallbackModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
-            modelName = "gemini-3.5-flash-lite",
+            modelName = "gemini-2.5-flash",
             generationConfig = buildConfig(ThinkingLevel.MINIMAL),
             systemInstruction = systemPrompt
         )
@@ -171,6 +172,74 @@ class VoiceCommandAiService {
             Log.w(AI_TAG, "Primary model hit transient failure; falling back", e)
         }
         return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallbackModel) }
+    }
+
+    private val vendorResolveSchema = Schema.obj(
+        properties = mapOf(
+            "decision" to Schema.enumeration(
+                values = listOf("EXISTING", "NEW"),
+                description = "EXISTING when the spoken name clearly refers to one of the known vendors (fuzzy spellings, nicknames, initials, mispronunciations all count). NEW when the shop has never heard of this vendor."
+            ),
+            "vendorName" to Schema.string(
+                description = "When decision is EXISTING: the EXACT known vendor name it refers to. When NEW: the cleanest Latin-script spelling of the new vendor name as it should be saved."
+            )
+        )
+    )
+
+    private val vendorResolveModel: GenerativeModel by lazy {
+        Firebase.ai.generativeModel(
+            modelName = "gemini-2.5-flash-lite",
+            generationConfig = generationConfig {
+                responseMimeType = "application/json"
+                responseSchema = vendorResolveSchema
+                maxOutputTokens = 512
+                thinkingConfig = thinkingConfig { thinkingLevel = ThinkingLevel.MINIMAL }
+            },
+            systemInstruction = content {
+                text(
+                    """
+                    You match a spoken vendor/party name against a small list of known vendor names
+                    for an Indian wholesale shop. Speech-to-text garbles names heavily ("Buti pipal",
+                    "Beauty berry", "BP" all may mean "Beauty People"). Use phonetic judgement in
+                    Hindi, Gujarati and English. Only say EXISTING when you are reasonably confident;
+                    otherwise say NEW and clean up the spoken name.
+                    """.trimIndent()
+                )
+            }
+        )
+    }
+
+    data class VendorResolution(val decision: String, val vendorName: String)
+
+    /**
+     * AI-assisted fuzzy resolution of a spoken vendor answer ("beauty berry" → "Beauty People").
+     * Returns null when AI is unavailable/slow so the caller falls back to creating a new vendor.
+     */
+    suspend fun resolveVendorAnswer(spoken: String, knownVendors: List<String>): VendorResolution? {
+        if (spoken.isBlank()) return null
+        return try {
+            withTimeout(VENDOR_RESOLVE_TIMEOUT_MS) {
+                val prompt = buildString {
+                    appendLine("Known Vendors: ${knownVendors.take(50).joinToString(", ").ifBlank { "(none)" }}")
+                    append("Spoken vendor name: $spoken")
+                }
+                val buffer = StringBuilder()
+                vendorResolveModel.generateContentStream(prompt).collect { chunk ->
+                    chunk.text?.let { buffer.append(it) }
+                }
+                val json = buffer.toString().trim()
+                if (json.isBlank()) return@withTimeout null
+                val root = JSONObject(json)
+                val decision = root.optString("decision", "NEW").uppercase()
+                val name = TextNormalizer.normalizeDisplay(root.optString("vendorName", spoken), 80)
+                if (name.isBlank()) null else VendorResolution(decision, name)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(AI_TAG, "vendor resolution unavailable", e)
+            null
+        }
     }
 
     suspend fun parseVoiceCommand(

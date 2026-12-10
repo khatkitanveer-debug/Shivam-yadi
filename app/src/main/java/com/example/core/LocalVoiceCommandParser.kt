@@ -22,7 +22,7 @@ object LocalVoiceCommandParser {
         companyAliases: Map<String, String> = emptyMap(),
         vendorAliases: Map<String, String> = emptyMap()
     ): ParsedVoiceCommand {
-        val raw = utterance.trim()
+        val raw = convertSpokenNumbers(utterance.trim())
         if (raw.isBlank()) return ParsedVoiceCommand(VoiceIntent.UNKNOWN, "", emptyList(), "Empty command")
         val lower = raw.lowercase()
 
@@ -82,8 +82,12 @@ object LocalVoiceCommandParser {
         "ka", "ki", "ke", "no", "nu", "ni", "na", "ne", "ma", "thi", "par",
         // Gujarati script verbs
         "કરો", "કરજો", "કરવું", "ઉમેરો", "ઉમેરી", "નાખો", "મોકલો", "લખો", "જોઈએ", "આપો", "આપી", "કરે",
+        "નાખજો", "નાખી", "દેજો", "દે", "આપજો", "ભેજી", "બોલ", "બોલો", "લખજો", "કરી", "કરવા",
+        "માંગજો", "મોકલજો", "કરીદો", "આવે", "આવી",
         // Hindi script verbs
-        "करो", "करदो", "डालो", "डालदो", "भेजो", "चाहिए", "लिखो", "मंगवाओ", "कर", "दो", "दे"
+        "करो", "करदो", "डालो", "डालदो", "भेजो", "चाहिए", "लिखो", "मंगवाओ", "कर", "दो", "दे",
+        "मांगो", "देजो", "देदो", "भेजदो", "बताओ", "बतादो", "कीजिए", "बोलो", "लिखदो", "डाल",
+        "मंगाओ", "लिखदो", "करवा", "दीजिए", "बोलिए", "लिखिए", "डालिए"
     )
 
     /** True when the token contains a digit (quantity fragments like "20", "500gm"). */
@@ -96,6 +100,54 @@ object LocalVoiceCommandParser {
         "બોક્સ", "પીસ", "ડઝન", "પેટી", "પેકેટ", "બોરી", "કિલો", "સેટ",
         "बॉक्स", "पीस", "दर्जन", "पेटी", "पैकेट", "बोरी", "किलो", "सेट"
     )
+
+    /**
+     * Spoken number words (Hindi/Gujarati/Hinglish, Latin + Indic script) → digits.
+     * "beauty people kajal bees box" → "beauty people kajal 20 box" so quantity parsing
+     * works in ANY language the staff speaks. Conversions only fire when a UNIT follows
+     * or "number" precedes, so verb phrases like "add kar do" are never corrupted.
+     */
+    private val spokenNumberWords = linkedMapOf(
+        "hazaar" to 1000L, "hajar" to 1000L, "sau" to 100L, "nabbe" to 90L, "assi" to 80L,
+        "sattar" to 70L, "saath" to 60L, "pachas" to 50L, "chalis" to 40L, "tees" to 30L,
+        "bees" to 20L, "barah" to 12L, "das" to 10L, "nau" to 9L, "aath" to 8L, "saat" to 7L,
+        "chhah" to 6L, "chhe" to 6L, "panch" to 5L, "chaar" to 4L, "char" to 4L,
+        "teen" to 3L, "do" to 2L, "ek" to 1L,
+        // Gujarati script
+        "હજાર" to 1000L, "સો" to 100L, "નબ્બે" to 90L, "એંસી" to 80L, "સત્તર" to 70L,
+        "સાઠ" to 60L, "પચાસ" to 50L, "ચાલીસ" to 40L, "ત્રીસ" to 30L, "વીસ" to 20L,
+        "બાર" to 12L, "દસ" to 10L, "નવ" to 9L, "આઠ" to 8L, "સાત" to 7L, "છ" to 6L,
+        "પાંચ" to 5L, "ચાર" to 4L, "ત્રણ" to 3L, "બે" to 2L, "એક" to 1L,
+        // Devanagari script
+        "हज़ार" to 1000L, "हजार" to 1000L, "सौ" to 100L, "नब्बे" to 90L, "अस्सी" to 80L,
+        "सत्तर" to 70L, "साठ" to 60L, "पचास" to 50L, "चालीस" to 40L, "तीस" to 30L,
+        "बीस" to 20L, "बारह" to 12L, "दस" to 10L, "नौ" to 9L, "आठ" to 8L, "सात" to 7L,
+        "छह" to 6L, "छ" to 6L, "पांच" to 5L, "चार" to 4L, "तीन" to 3L, "दो" to 2L, "एक" to 1L
+    )
+
+    private val unitAlternation: String =
+        unitWords.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) }
+
+    /** Replaces spoken number words with digits when a unit follows or "number" precedes. */
+    fun convertSpokenNumbers(raw: String): String {
+        if (raw.isBlank()) return raw
+        var out = raw
+        // "pin number bees" / "number teen" → "pin number 20"
+        for ((word, num) in spokenNumberWords) {
+            val re = Regex(
+                "(?i)(?<![\\p{L}\\p{N}])((?:pin|number|num|no\\.?)\\s+)${Regex.escape(word)}(?![\\p{L}\\p{N}])"
+            )
+            out = re.replace(out) { mr -> mr.groupValues[1] + num }
+        }
+        // "bees box" / "do dozen" / "પચાસ કિલો" → digits; never when a verb ("kar/kro") precedes
+        for ((word, num) in spokenNumberWords) {
+            val re = Regex(
+                "(?i)(?<!kar )(?<!kro )(?<![\\p{L}\\p{N}])${Regex.escape(word)}(?=[\\s,]*(?:$unitAlternation)(?![\\p{L}\\p{N}]))"
+            )
+            out = re.replace(out, num.toString())
+        }
+        return out
+    }
 
     /**
      * Strips command verbs/fillers from the utterance and returns the remaining
@@ -181,6 +233,19 @@ object LocalVoiceCommandParser {
         }
     }
 
+    /**
+     * Strips command verbs/fillers hanging at the END of a segment ("... 20 box add karo"
+     * → "... 20 box") so quantity parsing still works when staff attach polite verbs
+     * after the quantity — a very common Hindi/Gujarati speaking style.
+     */
+    private fun stripTrailingFiller(segment: String): String {
+        var tokens = segment.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        while (tokens.size > 1 && tokens.last().lowercase() in mentionFillerTokens) {
+            tokens = tokens.dropLast(1)
+        }
+        return tokens.joinToString(" ")
+    }
+
     private fun parseAddItems(raw: String, knownCompanies: List<String>, companyAliases: Map<String, String>): List<ParsedOrderLine> {
         // Split by line breaks / separators common in speech-to-text.
         val segments = raw
@@ -196,14 +261,15 @@ object LocalVoiceCommandParser {
         val results = mutableListOf<ParsedOrderLine>()
         var lastCompany = ""
         for (segment in segments) {
-            val parsed = parseSegment(segment, lastCompany, knownCompanies, companyAliases)
+            val cleanedSegment = stripTrailingFiller(segment)
+            val parsed = parseSegment(cleanedSegment, lastCompany, knownCompanies, companyAliases)
             if (parsed != null) {
                 if (parsed.companyName.isNotBlank()) lastCompany = parsed.companyName
                 results += parsed
                 continue
             }
             // Try multiple entries inside one segment: "<company> pin 1 20 box pin 2 40 box"
-            val multi = parseMultiItemSegment(segment, lastCompany, knownCompanies, companyAliases)
+            val multi = parseMultiItemSegment(cleanedSegment, lastCompany, knownCompanies, companyAliases)
             if (multi.isNotEmpty()) {
                 lastCompany = multi.last().companyName.ifBlank { lastCompany }
                 results += multi

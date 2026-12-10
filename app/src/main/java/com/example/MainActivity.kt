@@ -543,6 +543,19 @@ private fun AuthenticatedShivamApp(
                         modifier = Modifier.statusBarsPadding()
                     )
                 } else {
+                    // Keyboard suggestions: known brands/vendors/products the staff types often.
+                    val typedSuggestions = remember(bundle.mappings, bundle.orderItems, knownVendors) {
+                        (
+                            bundle.mappings.map { it.companyName } +
+                                bundle.orderItems.map { it.companyName } +
+                                bundle.orderItems.map { it.productName } +
+                                knownVendors
+                            )
+                            .map { it.trim() }
+                            .filter { it.isNotBlank() }
+                            .distinctBy { it.lowercase() }
+                            .take(24)
+                    }
                     when (uiState.selectedTab) {
                         HomeTab.ORDERS -> HomeVoiceScreen(
                             uiState = uiState,
@@ -551,7 +564,8 @@ private fun AuthenticatedShivamApp(
                             onSubmitTypedCommand = { viewModel.processVoiceOrTextCommand(it) },
                             onOpenManualEntry = { showManualDialog = true },
                             onSearchChanged = { q, s -> viewModel.updateSearch(q, s) },
-                            onOpenVendor = { vendorKey -> viewModel.openVendorDetail(vendorKey) }
+                            onOpenVendor = { vendorKey -> viewModel.openVendorDetail(vendorKey) },
+                            typedSuggestions = typedSuggestions
                         )
 
                         HomeTab.MAPPINGS -> CompanyMappingsScreen(
@@ -580,43 +594,57 @@ private fun AuthenticatedShivamApp(
 
     // 1. Permanent Company -> Vendor Mapping Prompt (triggered automatically when an unmapped brand is spoken)
     val currentMappingPrompt = uiState.pendingMappingQueue.firstOrNull()
+
+    // Back button ALWAYS closes the vendor question (and any listening/TTS session):
+    // the "back kaam kar raha hai" fix. Without this the stray auto-started recognizer
+    // could re-open the dialog right after dismissing it.
+    androidx.activity.compose.BackHandler(enabled = currentMappingPrompt != null) {
+        voiceManager.stopListening()
+        ttsManager.stop()
+        viewModel.dismissCurrentMappingPrompt()
+    }
+
     if (currentMappingPrompt != null) {
         AssignVendorPromptDialog(
             prompt = currentMappingPrompt,
             knownVendors = knownVendors,
+            knownCompanies = bundle.mappings.map { it.companyName },
             isSubmitting = uiState.isSubmitting,
+            isListening = uiState.voiceStatus is VoiceUiStatus.Listening,
             onConfirmVendor = { vendor -> viewModel.confirmVendorForQueuedCompany(vendor) },
-            onPromptEdited = { company, product -> viewModel.editCurrentMappingPrompt(company, product) },
-            onDismiss = { viewModel.dismissCurrentMappingPrompt() }
-        )
-    }
-
-    // Voice loop: the app SPEAKS the vendor question, then listens for the vendor name.
-    // Speak "Mitali" → existing vendor, mapped instantly. Speak a new name → new vendor created.
-    LaunchedEffect(currentMappingPrompt?.companyKey, currentMappingPrompt?.submissionId) {
-        val prompt = currentMappingPrompt ?: return@LaunchedEffect
-            kotlinx.coroutines.delay(600) // let the dialog settle
-            val granted = ContextCompat.checkSelfPermission(
-                context,
-                Manifest.permission.RECORD_AUDIO
-            ) == PackageManager.PERMISSION_GRANTED
-            // Speak the full mention ("beauty people nail") so staff knows exactly what
-            // the app is asking about, not just the guessed brand fragment.
-            val productWords = prompt.effectiveItems.joinToString(" ") { it.productName }
-                .split(" ").distinct().take(6).joinToString(" ")
-            val about = listOf(prompt.effectiveCompanyName, productWords)
-                .filter { it.isNotBlank() }
-                .distinct()
-                .joinToString(" ")
-            ttsManager.speak("$about — કયા વેન્ડર પાસેથી આવે છે? વેન્ડરનું નામ બોલો.") {
-                if (granted) {
-                    runCatching {
+            onSpeakVendorAnswer = {
+                runCatching {
+                    ttsManager.stop() // never let TTS bleed into the mic
+                    val granted = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
                         val locale = resolveVoiceLocale()
                         lastVoiceLocale = locale
                         voiceManager.startListening(locale)
+                    } else {
+                        micPermissionRequested = true
+                        recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                     }
+                }.onFailure { t ->
+                    android.util.Log.e("Mic", "vendor answer mic failed", t)
+                    viewModel.onVoiceError("Mic start nahi hua. Vendor ka naam type kar dijiye.")
                 }
+            },
+            onTextTyped = {
+                // Staff switched to the keyboard: immediately free the mic/keyboard so typing just works.
+                if (uiState.voiceStatus is VoiceUiStatus.Listening) {
+                    voiceManager.stopListening()
+                }
+            },
+            onPromptEdited = { company, product -> viewModel.editCurrentMappingPrompt(company, product) },
+            onDismiss = {
+                voiceManager.stopListening()
+                ttsManager.stop()
+                viewModel.dismissCurrentMappingPrompt()
             }
+        )
     }
 
     // 2. Manual Order Entry Dialog

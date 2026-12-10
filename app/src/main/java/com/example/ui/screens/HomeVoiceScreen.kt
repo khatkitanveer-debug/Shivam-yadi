@@ -96,6 +96,7 @@ fun HomeVoiceScreen(
     onOpenManualEntry: () -> Unit,
     onSearchChanged: (String, SearchScope) -> Unit,
     onOpenVendor: (String) -> Unit,
+    typedSuggestions: List<String> = emptyList(),
     modifier: Modifier = Modifier
 ) {
     var typedCommand by remember { mutableStateOf("") }
@@ -110,6 +111,7 @@ fun HomeVoiceScreen(
             VoiceHeroCard(
                 voiceStatus = uiState.voiceStatus,
                 typedCommand = typedCommand,
+                typedSuggestions = typedSuggestions,
                 onTypedCommandChanged = { typedCommand = it },
                 onSubmitTyped = {
                     val trimmed = typedCommand.trim()
@@ -239,6 +241,7 @@ fun HomeVoiceScreen(
 private fun VoiceHeroCard(
     voiceStatus: VoiceUiStatus,
     typedCommand: String,
+    typedSuggestions: List<String>,
     onTypedCommandChanged: (String) -> Unit,
     onSubmitTyped: () -> Unit,
     onOpenManualEntry: () -> Unit
@@ -398,11 +401,51 @@ private fun VoiceHeroCard(
 
                 Spacer(modifier = Modifier.height(10.dp))
 
-                // Secondary action row: Manual structured form + Example voice search cue
+                // Keyboard suggestions: known brands/vendors/products; filtered as staff types.
+                val chips = remember(typedSuggestions, typedCommand) {
+                    if (typedSuggestions.isEmpty()) {
+                        emptyList()
+                    } else if (typedCommand.isBlank()) {
+                        typedSuggestions.take(6)
+                    } else {
+                        typedSuggestions.filter {
+                            it.contains(typedCommand.trim(), ignoreCase = true) && !it.equals(typedCommand.trim(), ignoreCase = true)
+                        }.take(6)
+                    }
+                }
+                if (chips.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        chips.forEach { suggestion ->
+                            FilterChip(
+                                selected = false,
+                                onClick = { onTypedCommandChanged("$suggestion ") },
+                                label = {
+                                    Text(
+                                        text = suggestion,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    containerColor = ShivamSurfaceElevated,
+                                    labelColor = ShivamSilverBright
+                                )
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
+
+                // Secondary action row: Manual structured form entry
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    horizontalArrangement = Arrangement.Center
                 ) {
                     OutlinedButton(
                         onClick = onOpenManualEntry,
@@ -424,14 +467,6 @@ private fun VoiceHeroCard(
                             color = ShivamSilverBright
                         )
                     }
-
-                    Text(
-                        text = "Ask: \"Crazy Cat ka order batao\"",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = ShivamSilverMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
         }

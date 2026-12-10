@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -19,7 +20,9 @@ import androidx.compose.material.icons.automirrored.rounded.Logout
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.GroupAdd
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -35,12 +38,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -57,6 +63,7 @@ import com.example.data.Workspace
 import com.example.ui.theme.ShivamAccentCyan
 import com.example.ui.theme.ShivamBorderSilver
 import com.example.ui.theme.ShivamBorderSubtle
+import com.example.ui.theme.ShivamDangerCoral
 import com.example.ui.theme.ShivamOnAccent
 import com.example.ui.theme.ShivamSilverBright
 import com.example.ui.theme.ShivamSilverMid
@@ -72,8 +79,12 @@ private val COMMON_UNITS = listOf("Box", "Pcs", "Doz", "Carton", "Packet", "Kg",
 fun AssignVendorPromptDialog(
     prompt: PendingMappingPrompt,
     knownVendors: List<String>,
+    knownCompanies: List<String>,
     isSubmitting: Boolean,
+    isListening: Boolean,
     onConfirmVendor: (String) -> Unit,
+    onSpeakVendorAnswer: () -> Unit,
+    onTextTyped: () -> Unit,
     onPromptEdited: (company: String, product: String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -84,107 +95,75 @@ fun AssignVendorPromptDialog(
     }
     val productEditable = prompt.queuedItems.size == 1
 
+    // The vendor field is where staff answer — open the keyboard for it right away so
+    // typing ALWAYS works (the "manually likhne ka koi option nahi" fix).
+    val vendorFieldFocus = remember { FocusRequester() }
+    LaunchedEffect(prompt.submissionId) {
+        kotlinx.coroutines.delay(450) // let the dialog window settle first
+        runCatching { vendorFieldFocus.requestFocus() }
+    }
+
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
         containerColor = ShivamSurfaceCard,
         titleContentColor = ShivamSilverBright,
         textContentColor = ShivamSilverMid,
-        icon = {
-            Icon(
-                imageVector = Icons.Rounded.Link,
-                contentDescription = null,
-                tint = ShivamWarningAmber,
-                modifier = Modifier.size(28.dp)
-            )
-        },
         title = {
             Text(
-                text = "Assign Vendor / વેન્ડર પસંદ કરો",
+                text = "Assign Vendor · વેન્ડર પસંદ કરો",
                 style = MaterialTheme.typography.titleLarge
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Which vendor supplies \"${prompt.effectiveCompanyName}\"?\n(${prompt.effectiveCompanyName} નો માલ કયા વેન્ડર પાસેથી આવે છે?)",
+                    text = "Which vendor supplies \"${prompt.effectiveCompanyName}\"?\n(${prompt.effectiveCompanyName} કયા વેન્ડર પાસેથી આવે છે?)",
                     style = MaterialTheme.typography.bodyMedium,
                     color = ShivamSilverBright
                 )
 
-                Text(
-                    text = "વેન્ડરનું નામ બોલો — mic સ્વતઃ સાંભળશે • Or pick/type below",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ShivamAccentCyan
-                )
-
-                // The brand/product split below is the app's best guess for a brand it
-                // has never heard. Staff can fix it once — the correction is learned.
-                Text(
-                    text = "Brand / product (check & fix if needed):",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = ShivamSilverMuted
-                )
-                OutlinedTextField(
-                    value = companyInput,
-                    onValueChange = {
-                        companyInput = it.take(80)
-                        onPromptEdited(companyInput, productInput)
-                    },
-                    label = { Text("Brand / Company (e.g. Beauty People)") },
-                    singleLine = true,
-                    colors = shivamTextFieldColors(),
+                // Speak the vendor name (mic button) — speech only starts on purpose now.
+                OutlinedButton(
+                    onClick = onSpeakVendorAnswer,
+                    enabled = !isSubmitting,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, if (isListening) ShivamDangerCoral else ShivamAccentCyan.copy(alpha = 0.6f)),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("assign_company_input")
-                )
-                OutlinedTextField(
-                    value = productInput,
-                    onValueChange = {
-                        productInput = it.take(120)
-                        onPromptEdited(companyInput, productInput)
-                    },
-                    enabled = productEditable,
-                    label = {
-                        Text(
-                            if (productEditable) "Product (e.g. nail) — optional"
-                            else "Product fields from voice kept as heard"
-                        )
-                    },
-                    singleLine = true,
-                    colors = shivamTextFieldColors(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("assign_product_input")
-                )
-
-                Surface(
-                    color = ShivamSurfaceElevated,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
+                        .testTag("speak_vendor_answer_button")
                 ) {
-                    Column(modifier = Modifier.padding(10.dp)) {
-                        Text(
-                            text = "Queued items to add:",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ShivamAccentCyan
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        prompt.effectiveItems.forEach { item ->
-                            Text(
-                                text = "• ${item.productName} – ${item.quantity} ${item.unit}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ShivamSilverBright
-                            )
-                        }
-                    }
+                    Icon(
+                        imageVector = if (isListening) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                        contentDescription = null,
+                        tint = if (isListening) ShivamDangerCoral else ShivamAccentCyan,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isListening) "Listening… tap to stop"
+                        else "બોલો · Speak vendor name",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (isListening) ShivamDangerCoral else ShivamSilverBright
+                    )
                 }
 
+                OutlinedTextField(
+                    value = vendorInput,
+                    onValueChange = {
+                        vendorInput = it.take(80)
+                        onTextTyped()
+                    },
+                    label = { Text("Vendor / Party Name") },
+                    singleLine = true,
+                    colors = shivamTextFieldColors(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(vendorFieldFocus)
+                        .testTag("assign_vendor_input")
+                )
+
                 if (knownVendors.isNotEmpty()) {
-                    Text(
-                        text = "Tap existing vendor:",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = ShivamSilverMuted
-                    )
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -207,20 +186,42 @@ fun AssignVendorPromptDialog(
                     }
                 }
 
-                OutlinedTextField(
-                    value = vendorInput,
-                    onValueChange = { vendorInput = it.take(80) },
-                    label = { Text("Vendor / Party Name (e.g. ABC Party)") },
-                    singleLine = true,
-                    colors = shivamTextFieldColors(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("assign_vendor_input")
-                )
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    OutlinedTextField(
+                        value = companyInput,
+                        onValueChange = {
+                            companyInput = it.take(80)
+                            onPromptEdited(companyInput, productInput)
+                            onTextTyped()
+                        },
+                        label = { Text("Brand") },
+                        singleLine = true,
+                        colors = shivamTextFieldColors(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("assign_company_input")
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    OutlinedTextField(
+                        value = productInput,
+                        onValueChange = {
+                            productInput = it.take(120)
+                            onPromptEdited(companyInput, productInput)
+                            onTextTyped()
+                        },
+                        enabled = productEditable,
+                        label = { Text("Product") },
+                        singleLine = true,
+                        colors = shivamTextFieldColors(),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("assign_product_input")
+                    )
+                }
 
                 Text(
-                    text = "New vendor? Just type the new name — it is created automatically.\nSaved permanently — next time \"${prompt.effectiveCompanyName}\" will auto-add to this vendor for all staff.",
-                    style = MaterialTheme.typography.bodySmall,
+                    text = "Adding: " + prompt.effectiveItems.joinToString(" · ") { "${it.productName} – ${it.quantity} ${it.unit}" },
+                    style = MaterialTheme.typography.labelMedium,
                     color = ShivamSilverMuted
                 )
             }
@@ -235,7 +236,7 @@ fun AssignVendorPromptDialog(
                 ),
                 modifier = Modifier.testTag("confirm_assign_vendor_button")
             ) {
-                Text("Save & Add Order")
+                Text("Save & Add")
             }
         },
         dismissButton = {
