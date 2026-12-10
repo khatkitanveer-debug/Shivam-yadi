@@ -480,6 +480,7 @@ class ShivamYadiViewModel(
                     }
                 },
                 onFailure = { err ->
+                    Log.e(VM_TAG, "createWorkspace failed", err)
                     _uiState.update {
                         it.copy(
                             isSubmitting = false,
@@ -506,6 +507,7 @@ class ShivamYadiViewModel(
                     }
                 },
                 onFailure = { err ->
+                    Log.e(VM_TAG, "joinWorkspace failed", err)
                     _uiState.update {
                         it.copy(
                             isSubmitting = false,

@@ -1,7 +1,7 @@
 {
   "firestore": [
     {
-      "database": "ai-studio-android-shivamya-bda90cf0-8dcd-41c6-888e-38bce9dfdc3e",
+      "database": "(default)",
       "rules": "firestore.rules"
     }
   ],

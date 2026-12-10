@@ -2,10 +2,12 @@ package com.example.data
 
 import android.content.Context
 import android.util.Log
-import com.example.R
+import com.example.core.FirestoreDatabase
 import com.example.core.OperationType
 import com.example.core.TextNormalizer
+import com.example.core.describeFirestoreError
 import com.example.core.handleFirestoreError
+import com.example.core.toFirestoreErrorDetails
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
@@ -29,15 +31,23 @@ class ShivamOrderRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth
 ) {
-    constructor(context: Context) : this(
-        FirebaseFirestore.getInstance(
-            context.applicationContext.getString(R.string.firestore_database_id)
-        )
-    )
+    constructor(context: Context) : this(FirestoreDatabase.get(context))
 
     private fun requireUserId(): String {
         return auth.currentUser?.uid?.takeIf { it.isNotBlank() }
-            ?: throw IllegalStateException("User must be signed in with Google before accessing Firestore.")
+            ?: throw IllegalStateException(
+                "User must be signed in with Google before accessing Firestore. [Auth] currentUser=null"
+            )
+    }
+
+    /** Wraps a Firestore failure so the friendly message (with diagnostics) reaches the UI. */
+    private fun <T> firestoreFailure(
+        error: Throwable,
+        operationType: OperationType,
+        path: String
+    ): Result<T> {
+        val report = describeFirestoreError(error, operationType, path)
+        return Result.failure(IllegalStateException(report.userMessage, error))
     }
 
     private fun extractFirestoreError(error: Throwable): FirebaseFirestoreException? =
@@ -195,8 +205,7 @@ class ShivamOrderRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
+            return firestoreFailure(e, OperationType.WRITE, path)
         }
     }
 
@@ -215,8 +224,7 @@ class ShivamOrderRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
+            return firestoreFailure(e, OperationType.UPDATE, path)
         }
     }
 
@@ -234,8 +242,7 @@ class ShivamOrderRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
+            return firestoreFailure(e, OperationType.UPDATE, path)
         }
     }
 
@@ -263,14 +270,11 @@ class ShivamOrderRepository(
                 val exists = try {
                     candidateRef.get().await().exists()
                 } catch (e: Exception) {
-                    val fs = extractFirestoreError(e)
-                    if (fs?.code == FirebaseFirestoreException.Code.UNAVAILABLE) {
-                        throw IllegalStateException(
-                            "Internet/Firestore connection unavailable while generating Shop Code. Please connect internet and try again.",
-                            e
-                        )
-                    }
-                    throw e
+                    if (e is CancellationException) throw e
+                    throw IllegalStateException(
+                        "Shop Code uniqueness check failed. ${e.toFirestoreErrorDetails().format()}",
+                        e
+                    )
                 }
                 if (!exists) {
                     joinCode = candidate
@@ -309,14 +313,11 @@ class ShivamOrderRepository(
             val userExists = try {
                 userRef.get().await().exists()
             } catch (e: Exception) {
-                val fs = extractFirestoreError(e)
-                if (fs?.code == FirebaseFirestoreException.Code.UNAVAILABLE) {
-                    throw IllegalStateException(
-                        "Internet/Firestore connection unavailable while setting up owner profile. Please connect internet and try again.",
-                        e
-                    )
-                }
-                throw e
+                if (e is CancellationException) throw e
+                throw IllegalStateException(
+                    "Owner profile lookup failed. ${e.toFirestoreErrorDetails().format()}",
+                    e
+                )
             }
             if (userExists) {
                 batch.update(
@@ -354,17 +355,14 @@ class ShivamOrderRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val fs = extractFirestoreError(e)
-            if (fs?.code == FirebaseFirestoreException.Code.UNAVAILABLE) {
-                return Result.failure(
-                    IllegalStateException(
-                        "Shop create nahi ho paya kyunki internet/Firestore offline hai. Internet on karke dobara try karo. (Shop Code tabhi banega jab shop Firestore me save ho jayegi.)",
-                        e
-                    )
-                )
+            val report = describeFirestoreError(e, OperationType.CREATE, path)
+            val message = if (report.details.isOffline) {
+                "Shop create nahi ho paya kyunki internet/Firestore offline hai. Internet on karke dobara try karo. " +
+                    "(Shop Code tabhi banega jab shop Firestore me save ho jayegi.)\n${report.details.format()}"
+            } else {
+                report.userMessage
             }
-            handleFirestoreError(e, OperationType.CREATE, path)
-            Result.failure(e)
+            return Result.failure(IllegalStateException(message, e))
         }
     }
 
@@ -379,14 +377,11 @@ class ShivamOrderRepository(
             val codeSnap = try {
                 db.collection("join_codes").document(code).get().await()
             } catch (e: Exception) {
-                val fs = extractFirestoreError(e)
-                if (fs?.code == FirebaseFirestoreException.Code.UNAVAILABLE) {
-                    throw IllegalStateException(
-                        "Internet/Firestore connection unavailable. Shop Code verify nahi ho saka. Internet on karke dobara try karo.",
-                        e
-                    )
-                }
-                throw e
+                if (e is CancellationException) throw e
+                throw IllegalStateException(
+                    "Shop Code lookup failed. ${e.toFirestoreErrorDetails().format()}",
+                    e
+                )
             }
             if (!codeSnap.exists()) {
                 return Result.failure(IllegalArgumentException("Shop Code '$code' not found. Please check with the owner."))
@@ -439,17 +434,14 @@ class ShivamOrderRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            val fs = extractFirestoreError(e)
-            if (fs?.code == FirebaseFirestoreException.Code.UNAVAILABLE) {
-                return Result.failure(
-                    IllegalStateException(
-                        "Shop join nahi ho paya kyunki internet/Firestore offline hai. Internet on karke dobara code try karo.",
-                        e
-                    )
-                )
+            val report = describeFirestoreError(e, OperationType.WRITE, path)
+            val message = if (report.details.isOffline) {
+                "Shop join nahi ho paya kyunki internet/Firestore offline hai. Internet on karke dobara code try karo.\n" +
+                    report.details.format()
+            } else {
+                report.userMessage
             }
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
+            return Result.failure(IllegalStateException(message, e))
         }
     }
 
@@ -500,8 +492,7 @@ class ShivamOrderRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, path)
-            Result.failure(e)
+            return firestoreFailure(e, OperationType.UPDATE, path)
         }
     }
 
@@ -592,8 +583,7 @@ class ShivamOrderRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
+            return firestoreFailure(e, OperationType.WRITE, path)
         }
     }
 
@@ -608,8 +598,7 @@ class ShivamOrderRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
-            Result.failure(e)
+            return firestoreFailure(e, OperationType.DELETE, path)
         }
     }
 
@@ -752,8 +741,7 @@ class ShivamOrderRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, path)
-            Result.failure(e)
+            return firestoreFailure(e, OperationType.WRITE, path)
         }
     }
 
@@ -859,8 +847,7 @@ class ShivamOrderRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, oldPath)
-            Result.failure(e)
+            return firestoreFailure(e, OperationType.UPDATE, oldPath)
         }
     }
 
@@ -892,8 +879,7 @@ class ShivamOrderRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
-            Result.failure(e)
+            return firestoreFailure(e, OperationType.DELETE, path)
         }
     }
 
@@ -975,8 +961,7 @@ class ShivamOrderRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, path)
-            Result.failure(e)
+            return firestoreFailure(e, OperationType.DELETE, path)
         }
     }
 

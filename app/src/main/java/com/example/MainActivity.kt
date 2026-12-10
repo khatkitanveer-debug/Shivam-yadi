@@ -84,6 +84,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.example.core.FirestoreDatabase
 import com.example.core.TextNormalizer
 import com.example.core.VoiceRecognizerManager
 import com.example.core.configureAppCheck
@@ -122,7 +123,6 @@ import com.example.ui.theme.ShivamYadiTheme
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
-import com.google.firebase.firestore.FirebaseFirestore
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -212,8 +212,7 @@ private fun AuthenticatedShivamApp(
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                val databaseId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId)
+                val db = FirestoreDatabase.get(app)
                 ShivamYadiViewModel(
                     repository = ShivamOrderRepository(db),
                     aiService = VoiceCommandAiService(),

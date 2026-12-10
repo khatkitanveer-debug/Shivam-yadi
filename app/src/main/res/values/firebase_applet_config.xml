@@ -1,5 +1,11 @@
 <?xml version="1.0" encoding="utf-8" standalone="no"?>
 <resources>
-    <string name="firestore_database_id" translatable="false">ai-studio-android-shivamya-bda90cf0-8dcd-41c6-888e-38bce9dfdc3e</string>
+    <!--
+      Firestore database id. "(default)" uses the Firebase project's default database.
+      Only set a named id (e.g. "ai-studio-android-...") when that exact database exists
+      in the same Firebase project as app/google-services.json; a missing/wrong id makes
+      every Firestore call fail as UNAVAILABLE, which looks like an offline phone.
+    -->
+    <string name="firestore_database_id" translatable="false">(default)</string>
     <string name="recaptcha_site_key" translatable="false">6LfF-z8uAAAAAKCvbn2qEQOA9A5zZfd7z6FWTT3Y</string>
 </resources>
