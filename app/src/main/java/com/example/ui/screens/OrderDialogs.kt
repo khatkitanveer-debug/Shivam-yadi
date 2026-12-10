@@ -105,6 +105,12 @@ fun AssignVendorPromptDialog(
                     color = ShivamSilverBright
                 )
 
+                Text(
+                    text = "વેન્ડરનું નામ બોલો — mic સ્વતઃ સાંભળશે • Or pick/type below",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ShivamAccentCyan
+                )
+
                 Surface(
                     color = ShivamSurfaceElevated,
                     shape = RoundedCornerShape(12.dp),

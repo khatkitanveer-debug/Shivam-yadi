@@ -1,5 +1,6 @@
 package com.example.ui
 
+import android.content.Context
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -19,6 +20,7 @@ import com.example.data.VoiceCommandAiService
 import com.example.data.VoiceIntent
 import com.example.data.Workspace
 import com.example.core.LocalVoiceCommandParser
+import com.example.core.VoiceVocabulary
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -73,7 +75,8 @@ data class ShivamUiState(
     val bannerMessage: String? = null,
     val errorMessage: String? = null,
     val showMicSettingsAction: Boolean = false,
-    val lastSpokenTranscript: String = ""
+    val lastSpokenTranscript: String = "",
+    val ttsSpeak: String? = null
 )
 
 data class WorkspaceDataBundle(
@@ -89,6 +92,7 @@ data class WorkspaceDataBundle(
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ShivamYadiViewModel(
+    private val appContext: Context,
     private val repository: ShivamOrderRepository,
     private val aiService: VoiceCommandAiService,
     val currentUserId: String,
@@ -345,7 +349,10 @@ class ShivamYadiViewModel(
         knownCompanies: List<String>,
         knownVendors: List<String>
     ): VoiceCommandParseResult {
-        val local = LocalVoiceCommandParser.parse(utterance, knownCompanies, knownVendors)
+        val wsId = workspaceBundle.value.activeWorkspace?.id.orEmpty()
+        val companyAliases = if (wsId.isNotBlank()) VoiceVocabulary.companyAliases(appContext, wsId) else emptyMap()
+        val vendorAliases = if (wsId.isNotBlank()) VoiceVocabulary.vendorAliases(appContext, wsId) else emptyMap()
+        val local = LocalVoiceCommandParser.parse(utterance, knownCompanies, knownVendors, companyAliases, vendorAliases)
         if (local.intent != VoiceIntent.UNKNOWN) return VoiceCommandParseResult(local, CommandParseSource.Local)
         return try {
             val ai = aiService.parseVoiceCommand(utterance, knownCompanies, knownVendors)
@@ -449,6 +456,18 @@ class ShivamYadiViewModel(
 
     fun onVoiceError(message: String) {
         _uiState.update { it.copy(voiceStatus = VoiceUiStatus.Idle, errorMessage = message, showMicSettingsAction = false) }
+    }
+
+    /** Mic tapped to stop early: show instant "Processing" state while the result finalizes. */
+    fun onManualStopRequested() {
+        _uiState.update { state ->
+            val partial = (state.voiceStatus as? VoiceUiStatus.Listening)?.partialText.orEmpty()
+            state.copy(voiceStatus = VoiceUiStatus.Processing(partial))
+        }
+    }
+
+    fun consumeTtsSpeak() {
+        _uiState.update { it.copy(ttsSpeak = null) }
     }
 
     fun onMicPermissionPermanentlyDenied() {
@@ -793,13 +812,27 @@ class ShivamYadiViewModel(
             }
         }
 
+        // Self-learning: remember how each spoken company name sounded so mispronunciations
+        // ("Buti pipal") and abbreviations ("BP") resolve next time.
+        if (workspace.id.isNotBlank() && addedSummaries.isNotEmpty()) {
+            VoiceVocabulary.learnCompaniesFromUtterance(
+                appContext,
+                workspace.id,
+                _uiState.value.lastSpokenTranscript,
+                groupedByCompany.values.map { it.first().companyName }
+            )
+        }
+
         _uiState.update { state ->
             state.copy(
                 isSubmitting = false,
                 voiceStatus = VoiceUiStatus.Idle,
                 bannerMessage = if (addedSummaries.isNotEmpty()) {
                     "Added: ${addedSummaries.joinToString(" | ")}"
-                } else state.bannerMessage
+                } else state.bannerMessage,
+                ttsSpeak = if (addedSummaries.isNotEmpty()) {
+                    "Order add thai gayu. ${addedSummaries.joinToString(". ")}"
+                } else state.ttsSpeak
             )
         }
         enqueueMappingPromptsDeduped(unmappedPrompts)
@@ -853,7 +886,8 @@ class ShivamYadiViewModel(
                         state.copy(
                             isSubmitting = false,
                             pendingMappingQueue = remaining,
-                            bannerMessage = "Mapped ${currentPrompt.companyName} → $cleanVendor & added $count item(s)!"
+                            bannerMessage = "Mapped ${currentPrompt.companyName} → $cleanVendor & added $count item(s)!",
+                            ttsSpeak = state.ttsSpeak ?: "${currentPrompt.companyName} હવે $cleanVendor પાસે જશે. ઓર્ડર ઉમેરાઈ ગયો."
                         )
                     }
                 },
@@ -867,6 +901,53 @@ class ShivamYadiViewModel(
                 }
             )
         }
+    }
+
+    /**
+     * Voice answer to the vendor prompt: the app asked "<Company> kis vendor se aati hai?"
+     * and staff replied by speaking. Fuzzy/alias matching resolves known vendors; an unknown
+     * spoken name becomes a NEW vendor automatically. Both company and vendor aliases are
+     * learned so next time recognition is instant.
+     */
+    fun answerVendorPromptWithVoice(spoken: String) {
+        val raw = spoken.trim()
+        if (raw.isBlank()) return
+        val prompt = _uiState.value.pendingMappingQueue.firstOrNull() ?: run {
+            processVoiceOrTextCommand(spoken)
+            return
+        }
+        val workspace = workspaceBundle.value.activeWorkspace ?: return
+        if (_uiState.value.isSubmitting) return
+
+        val vendors = knownVendors.value
+        val vendorAliases = VoiceVocabulary.vendorAliases(appContext, workspace.id)
+        val matched = VoiceVocabulary.matchTerm(raw, vendors, vendorAliases)
+        val isNewVendor = matched == null
+        val chosen = matched ?: TextNormalizer.normalizeDisplay(raw, 80)
+        if (chosen.isBlank()) return
+
+        // Learn: this spoken vendor form → canonical vendor name.
+        if (workspace.id.isNotBlank()) {
+            VoiceVocabulary.learnVendor(appContext, workspace.id, raw, chosen)
+            // Learn: how the company name was actually pronounced in the original command.
+            VoiceVocabulary.learnCompaniesFromUtterance(
+                appContext,
+                workspace.id,
+                _uiState.value.lastSpokenTranscript,
+                listOf(prompt.companyName)
+            )
+        }
+
+        _uiState.update {
+            it.copy(
+                ttsSpeak = if (isNewVendor) {
+                    "નવો વેન્ડર $chosen ઉમેરાયો. ${prompt.companyName} હવે $chosen પાસે જશે."
+                } else {
+                    "${prompt.companyName} હવે $chosen પાસે જશે."
+                }
+            )
+        }
+        confirmVendorForQueuedCompany(chosen)
     }
 
     fun dismissCurrentMappingPrompt() {

@@ -48,6 +48,8 @@ import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.VolumeUp
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -97,6 +99,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.core.FirestoreDatabase
 import com.example.core.TextNormalizer
 import com.example.core.VoiceRecognizerManager
+import com.example.core.VoiceTTSManager
 import com.example.core.configureAppCheck
 import com.example.core.performGoogleSignOut
 import com.example.data.CompanyMapping
@@ -204,6 +207,14 @@ private fun AuthenticatedShivamApp(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
+
+    // --- Text-to-speech feedback (spoken confirmations + vendor questions) ---
+    val ttsManager = remember(context) { VoiceTTSManager(context) }
+    DisposableEffect(ttsManager) {
+        ttsManager.start()
+        onDispose { ttsManager.shutdown() }
+    }
+    var ttsEnabled by remember { mutableStateOf(ttsManager.isEnabled) }
     var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
     var isDownloadingUpdate by remember { mutableStateOf(false) }
@@ -225,6 +236,7 @@ private fun AuthenticatedShivamApp(
                 }
                 val db = FirestoreDatabase.get(app)
                 ShivamYadiViewModel(
+                    appContext = app.applicationContext,
                     repository = ShivamOrderRepository(db),
                     aiService = VoiceCommandAiService(),
                     currentUserId = currentUserId,
@@ -278,7 +290,12 @@ private fun AuthenticatedShivamApp(
             onPartialResult = { viewModel.onVoicePartialResult(it) },
             onFinalResult = { spoken ->
                 lastVoiceLocale?.let { rememberVoiceLocale(it) }
-                viewModel.processVoiceOrTextCommand(spoken)
+                // While a vendor prompt is open, the next spoken words ARE the vendor answer.
+                if (viewModel.uiState.value.pendingMappingQueue.isNotEmpty()) {
+                    viewModel.answerVendorPromptWithVoice(spoken)
+                } else {
+                    viewModel.processVoiceOrTextCommand(spoken)
+                }
             },
             onRmsChanged = { viewModel.onVoiceAmplitude(it) },
             onError = { viewModel.onVoiceError(it) }
@@ -330,7 +347,9 @@ private fun AuthenticatedShivamApp(
         // Mic tap must NEVER crash the app; any framework-level failure surfaces as a hint.
         runCatching {
             if (uiState.voiceStatus is VoiceUiStatus.Listening) {
-                voiceManager.stopListening()
+                // Stop tap = finalize what was spoken: instant Processing feedback, then results.
+                viewModel.onManualStopRequested()
+                voiceManager.requestManualStop()
                 return
             }
             val granted = ContextCompat.checkSelfPermission(
@@ -338,6 +357,7 @@ private fun AuthenticatedShivamApp(
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
             if (granted) {
+                ttsManager.stop() // never let TTS audio bleed into the mic
                 val locale = resolveVoiceLocale()
                 lastVoiceLocale = locale
                 voiceManager.startListening(locale)
@@ -347,7 +367,7 @@ private fun AuthenticatedShivamApp(
             }
         }.onFailure { t ->
             android.util.Log.e("Mic", "Mic tap failed", t)
-            viewModel.onVoiceError("Mic start failed. Aap niche type karke order de sakte ho.")
+            viewModel.onVoiceError("માઇક શરૂ થઈ નથી. નીચે ટાઇપ કરીને ઓર્ડર આપી શકો છો.")
         }
     }
 
@@ -359,7 +379,7 @@ private fun AuthenticatedShivamApp(
         context.startActivity(Intent.createChooser(shareIntent, chooserTitle))
     }
 
-    // Surface banner & error messages via Snackbar
+    // Surface banner & error messages via Snackbar, and speak them (TTS feedback)
     LaunchedEffect(uiState.bannerMessage, uiState.errorMessage, bundle.streamError, uiState.showMicSettingsAction) {
         val msg = uiState.errorMessage ?: bundle.streamError ?: uiState.bannerMessage
         if (!msg.isNullOrBlank()) {
@@ -369,6 +389,14 @@ private fun AuthenticatedShivamApp(
                 openAppSettings()
             }
             viewModel.clearBannerAndError()
+        }
+    }
+
+    // Speak order confirmations/errors via TTS (instant spoken feedback)
+    LaunchedEffect(uiState.ttsSpeak) {
+        uiState.ttsSpeak?.let { message ->
+            ttsManager.speak(message)
+            viewModel.consumeTtsSpeak()
         }
     }
 
@@ -458,6 +486,12 @@ private fun AuthenticatedShivamApp(
                         joinCode = activeWorkspace.joinCode,
                         logSelected = uiState.selectedTab == HomeTab.ACTIVITY,
                         onLogClick = { viewModel.selectTab(HomeTab.ACTIVITY) },
+                        ttsEnabled = ttsEnabled,
+                        onToggleTts = {
+                            val next = !ttsEnabled
+                            ttsEnabled = next
+                            ttsManager.setEnabled(next)
+                        },
                         onTeamClick = { showTeamDialog = true }
                     )
                 }
@@ -554,6 +588,26 @@ private fun AuthenticatedShivamApp(
             onConfirmVendor = { vendor -> viewModel.confirmVendorForQueuedCompany(vendor) },
             onDismiss = { viewModel.dismissCurrentMappingPrompt() }
         )
+    }
+
+    // Voice loop: the app SPEAKS the vendor question, then listens for the vendor name.
+    // Speak "Mitali" → existing vendor, mapped instantly. Speak a new name → new vendor created.
+    LaunchedEffect(currentMappingPrompt?.companyKey, currentMappingPrompt?.submissionId) {
+        val prompt = currentMappingPrompt ?: return@LaunchedEffect
+            kotlinx.coroutines.delay(600) // let the dialog settle
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            ttsManager.speak("${prompt.companyName} — કયા વેન્ડર પાસેથી આવે છે? વેન્ડરનું નામ બોલો.") {
+                if (granted) {
+                    runCatching {
+                        val locale = resolveVoiceLocale()
+                        lastVoiceLocale = locale
+                        voiceManager.startListening(locale)
+                    }
+                }
+            }
     }
 
     // 2. Manual Order Entry Dialog
@@ -661,6 +715,8 @@ private fun ShivamTopHeader(
     joinCode: String,
     logSelected: Boolean,
     onLogClick: () -> Unit,
+    ttsEnabled: Boolean,
+    onToggleTts: () -> Unit,
     onTeamClick: () -> Unit
 ) {
     Surface(
@@ -713,6 +769,23 @@ private fun ShivamTopHeader(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    onClick = onToggleTts,
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (ttsEnabled) ShivamAccentCyan.copy(alpha = 0.18f) else ShivamSurfaceElevated,
+                    border = BorderStroke(1.dp, if (ttsEnabled) ShivamAccentCyan else ShivamBorderSubtle),
+                    modifier = Modifier.testTag("top_tts_toggle_button")
+                ) {
+                    Icon(
+                        imageVector = if (ttsEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                        contentDescription = "Toggle voice replies",
+                        tint = if (ttsEnabled) ShivamAccentCyan else ShivamSilverMuted,
+                        modifier = Modifier
+                            .padding(9.dp)
+                            .size(18.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
                 Surface(
                     onClick = onLogClick,
                     shape = RoundedCornerShape(12.dp),
