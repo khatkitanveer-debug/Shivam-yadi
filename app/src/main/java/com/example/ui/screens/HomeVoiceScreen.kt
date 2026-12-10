@@ -37,12 +37,9 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Inventory2
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Storefront
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
@@ -95,8 +92,6 @@ fun HomeVoiceScreen(
     uiState: ShivamUiState,
     vendorSummaries: List<VendorOrderSummary>,
     totalPendingItems: Int,
-    onMicClick: () -> Unit,
-    onSelectLocale: (String) -> Unit,
     onSubmitTypedCommand: (String) -> Unit,
     onOpenManualEntry: () -> Unit,
     onSearchChanged: (String, SearchScope) -> Unit,
@@ -114,11 +109,8 @@ fun HomeVoiceScreen(
         item(key = "hero_voice_card") {
             VoiceHeroCard(
                 voiceStatus = uiState.voiceStatus,
-                preferredLocale = uiState.preferredLocale,
                 typedCommand = typedCommand,
                 onTypedCommandChanged = { typedCommand = it },
-                onMicClick = onMicClick,
-                onSelectLocale = onSelectLocale,
                 onSubmitTyped = {
                     val trimmed = typedCommand.trim()
                     if (trimmed.isNotBlank()) {
@@ -246,11 +238,8 @@ fun HomeVoiceScreen(
 @Composable
 private fun VoiceHeroCard(
     voiceStatus: VoiceUiStatus,
-    preferredLocale: String,
     typedCommand: String,
     onTypedCommandChanged: (String) -> Unit,
-    onMicClick: () -> Unit,
-    onSelectLocale: (String) -> Unit,
     onSubmitTyped: () -> Unit,
     onOpenManualEntry: () -> Unit
 ) {
@@ -294,113 +283,35 @@ private fun VoiceHeroCard(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                // Language selector pills (Hindi / Gujarati / English)
+                // COMPACT VOICE STATUS — language auto-detects, the mic button lives in the bottom capsule bar
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    val locales = listOf(
-                        "hi-IN" to "हिन्दी / Hinglish",
-                        "gu-IN" to "ગુજરાતી",
-                        "en-IN" to "English"
-                    )
-                    locales.forEach { (code, label) ->
-                        FilterChip(
-                            selected = preferredLocale == code,
-                            onClick = { onSelectLocale(code) },
-                            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = ShivamAccentCyan.copy(alpha = 0.22f),
-                                selectedLabelColor = ShivamAccentCyan,
-                                containerColor = ShivamMidnightMid.copy(alpha = 0.7f),
-                                labelColor = ShivamSilverMuted
-                            ),
-                            border = FilterChipDefaults.filterChipBorder(
-                                enabled = true,
-                                selected = preferredLocale == code,
-                                borderColor = ShivamBorderSubtle,
-                                selectedBorderColor = ShivamAccentCyan
-                            )
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                // LARGE MICROPHONE BUTTON WITH PULSING HALO
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier.size(124.dp)
-                ) {
-                    if (isListening) {
-                        val ampBoost = (voiceStatus as? VoiceUiStatus.Listening)?.amplitude ?: 0f
-                        Box(
-                            modifier = Modifier
-                                .size(118.dp)
-                                .scale(pulseScale + ampBoost * 0.14f)
-                                .clip(CircleShape)
-                                .background(ShivamAccentCyan.copy(alpha = 0.22f))
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(110.dp)
-                                .clip(CircleShape)
-                                .background(ShivamAccentCyan.copy(alpha = 0.10f))
-                        )
-                    }
-
                     Surface(
-                        onClick = onMicClick,
-                        enabled = !isProcessing,
                         shape = CircleShape,
                         color = when {
                             isListening -> ShivamDangerCoral
-                            isProcessing -> ShivamSurfaceElevated
-                            else -> ShivamAccentCyan
+                            isProcessing -> ShivamAccentCyanDark
+                            else -> ShivamSuccessGreen
                         },
-                        shadowElevation = 8.dp,
-                        border = BorderStroke(2.dp, ShivamSilverBright.copy(alpha = 0.5f)),
                         modifier = Modifier
-                            .size(92.dp)
-                            .testTag("home_mic_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            when {
-                                isProcessing -> CircularProgressIndicator(
-                                    modifier = Modifier.size(34.dp),
-                                    color = ShivamAccentCyan,
-                                    strokeWidth = 3.dp
-                                )
-                                isListening -> Icon(
-                                    imageVector = Icons.Rounded.Stop,
-                                    contentDescription = stringResource(R.string.cd_mic_button),
-                                    tint = ShivamSilverBright,
-                                    modifier = Modifier.size(40.dp)
-                                )
-                                else -> Icon(
-                                    imageVector = Icons.Rounded.Mic,
-                                    contentDescription = stringResource(R.string.cd_mic_button),
-                                    tint = ShivamOnAccent,
-                                    modifier = Modifier.size(42.dp)
-                                )
-                            }
-                        }
-                    }
+                            .size(13.dp)
+                            .scale(if (isListening) pulseScale else 1f)
+                            .testTag("voice_status_dot")
+                    ) {}
+
+                    Text(
+                        text = when (voiceStatus) {
+                            is VoiceUiStatus.Idle -> stringResource(R.string.voice_hint_idle)
+                            is VoiceUiStatus.Listening -> stringResource(R.string.voice_hint_listening)
+                            is VoiceUiStatus.Processing -> stringResource(R.string.voice_hint_processing)
+                        },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = if (isListening) ShivamAccentCyan else ShivamSilverBright,
+                        textAlign = TextAlign.Center
+                    )
                 }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Text(
-                    text = when (voiceStatus) {
-                        is VoiceUiStatus.Idle -> stringResource(R.string.voice_hint_idle)
-                        is VoiceUiStatus.Listening -> stringResource(R.string.voice_hint_listening)
-                        is VoiceUiStatus.Processing -> stringResource(R.string.voice_hint_processing)
-                    },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = if (isListening) ShivamAccentCyan else ShivamSilverBright,
-                    textAlign = TextAlign.Center
-                )
 
                 // Live transcript preview while listening or processing
                 val liveText = when (voiceStatus) {

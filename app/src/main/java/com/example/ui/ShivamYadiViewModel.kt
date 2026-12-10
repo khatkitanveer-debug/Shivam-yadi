@@ -623,7 +623,7 @@ class ShivamYadiViewModel(
                             it.copy(
                                 voiceStatus = VoiceUiStatus.Idle,
                                 errorMessage = parsed.assistantNote.ifBlank {
-                                    "Samajh nahi aaya. Speak like: 'Crazy Cat PIN number 1, 20 box' or 'Crazy Cat ka order batao'."
+                                    "સમજાયું નથી. આ રીતે બોલો: 'Crazy Cat PIN number 1, 20 box' અથવા 'Crazy Cat નો ઓર્ડર બતાવો'."
                                 }
                             )
                         }

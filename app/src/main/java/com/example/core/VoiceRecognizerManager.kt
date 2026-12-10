@@ -41,11 +41,11 @@ class VoiceRecognizerManager(
         if (now - lastStartMs < 700L) return // prevent double-tap trigger
         lastStartMs = now
         if (!isAvailable()) {
-            onError("Voice recognition service is unavailable on this device. You can type your command below.")
+            runCatching { onError("Voice recognition service is unavailable on this device. You can type your command below.") }
             return
         }
         if (!isLocaleSupported(localeTag)) {
-            onError("Selected language is not available on this device. Please switch language or type below.")
+            runCatching { onError("Selected language is not available on this device. Please switch language or type below.") }
             return
         }
         stopListeningInternal(notify = false)
@@ -53,33 +53,41 @@ class VoiceRecognizerManager(
         try {
             val recognizer = SpeechRecognizer.createSpeechRecognizer(context)
             recognizer.setRecognitionListener(object : RecognitionListener {
+                // Every callback runs on the main thread: ANY exception here would crash the
+                // app even though the tap itself was guarded. Wrap all of them in runCatching.
                 override fun onReadyForSpeech(params: Bundle?) {
-                    activeListening = true
-                    onListeningChanged(true)
+                    runCatching {
+                        activeListening = true
+                        onListeningChanged(true)
+                    }.onFailure { Log.e(VOICE_TAG, "onReadyForSpeech callback failed", it) }
                 }
 
                 override fun onBeginningOfSpeech() = Unit
 
                 override fun onRmsChanged(rmsdB: Float) {
-                    val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
-                    onRmsChanged(normalized)
+                    runCatching {
+                        val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
+                        onRmsChanged(normalized)
+                    }.onFailure { /* amplitude is cosmetic; never crash for it */ }
                 }
 
                 override fun onBufferReceived(buffer: ByteArray?) = Unit
 
                 override fun onEndOfSpeech() {
                     // Some devices fire onEndOfSpeech before onResults/onError; don't emit terminal state twice.
-                    activeListening = false
-                    onListeningChanged(false)
-                    onRmsChanged(0f)
+                    runCatching {
+                        activeListening = false
+                        onListeningChanged(false)
+                        onRmsChanged(0f)
+                    }.onFailure { Log.e(VOICE_TAG, "onEndOfSpeech callback failed", it) }
                 }
 
                 override fun onError(error: Int) {
                     if (terminalHandled) return
                     terminalHandled = true
                     activeListening = false
-                    onListeningChanged(false)
-                    onRmsChanged(0f)
+                    runCatching { onListeningChanged(false) }
+                    runCatching { onRmsChanged(0f) }
                     val message = when (error) {
                         SpeechRecognizer.ERROR_AUDIO -> "Microphone audio error. Please try again."
                         SpeechRecognizer.ERROR_CLIENT -> "Voice input was interrupted. Please tap mic and try again."
@@ -95,31 +103,40 @@ class VoiceRecognizerManager(
                         else -> "Voice input unavailable right now. You can type your order below."
                     }
                     Log.w(VOICE_TAG, "SpeechRecognizer error code=$error: $message")
-                    onError(message)
+                    runCatching { onError(message) }
+                        .onFailure { Log.e(VOICE_TAG, "onError callback dispatch failed", it) }
                 }
 
                 override fun onResults(results: Bundle?) {
                     if (terminalHandled) return
                     terminalHandled = true
                     activeListening = false
-                    onListeningChanged(false)
-                    onRmsChanged(0f)
-                    val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    val spoken = matches?.firstOrNull()?.trim().orEmpty()
+                    runCatching { onListeningChanged(false) }
+                    runCatching { onRmsChanged(0f) }
+                    val spoken = try {
+                        val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        matches?.firstOrNull()?.trim().orEmpty()
+                    } catch (t: Throwable) {
+                        Log.e(VOICE_TAG, "Failed to read recognition results", t)
+                        ""
+                    }
                     if (spoken.isNotBlank()) {
-                        onFinalResult(spoken)
+                        runCatching { onFinalResult(spoken) }
+                            .onFailure { Log.e(VOICE_TAG, "onFinalResult dispatch failed", it) }
                     } else {
-                        onError("No speech recognized. Please try again.")
+                        runCatching { onError("No speech recognized. Please try again.") }
                     }
                 }
 
                 override fun onPartialResults(partialResults: Bundle?) {
                     if (terminalHandled) return
-                    val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
-                    val partial = matches?.firstOrNull()?.trim().orEmpty()
-                    if (partial.isNotBlank()) {
-                        onPartialResult(partial)
-                    }
+                    runCatching {
+                        val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        val partial = matches?.firstOrNull()?.trim().orEmpty()
+                        if (partial.isNotBlank()) {
+                            onPartialResult(partial)
+                        }
+                    }.onFailure { /* partial text is cosmetic; never crash for it */ }
                 }
 
                 override fun onEvent(eventType: Int, params: Bundle?) = Unit
@@ -144,8 +161,8 @@ class VoiceRecognizerManager(
             Log.e(VOICE_TAG, "Failed to start SpeechRecognizer", t)
             terminalHandled = true
             activeListening = false
-            onListeningChanged(false)
-            onError("Could not start microphone. You can type your command directly below.")
+            runCatching { onListeningChanged(false) }
+            runCatching { onError("Could not start microphone. You can type your command directly below.") }
         }
     }
 

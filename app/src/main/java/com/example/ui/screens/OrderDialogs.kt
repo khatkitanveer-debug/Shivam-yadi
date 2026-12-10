@@ -48,6 +48,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.BuildConfig
 import com.example.core.TextNormalizer
 import com.example.data.CompanyMapping
 import com.example.data.PendingMappingPrompt
@@ -92,14 +93,14 @@ fun AssignVendorPromptDialog(
         },
         title = {
             Text(
-                text = "Assign Vendor / वेंडर चुनें",
+                text = "Assign Vendor / વેન્ડર પસંદ કરો",
                 style = MaterialTheme.typography.titleLarge
             )
         },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Which vendor supplies \"${prompt.companyName}\"?\n(${prompt.companyName} का माल किस वेंडर से आता है?)",
+                    text = "Which vendor supplies \"${prompt.companyName}\"?\n(${prompt.companyName} નો માલ કયા વેન્ડર પાસેથી આવે છે?)",
                     style = MaterialTheme.typography.bodyMedium,
                     color = ShivamSilverBright
                 )
@@ -218,7 +219,7 @@ fun ManualOrderEntryDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
         containerColor = ShivamSurfaceCard,
         titleContentColor = ShivamSilverBright,
-        title = { Text("Manual Order Entry / नया ऑर्डर") },
+        title = { Text("Manual Order Entry / નવો ઓર્ડર") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
@@ -568,6 +569,11 @@ fun TeamAndShopDialog(
                     text = "Signed in as $userName",
                     style = MaterialTheme.typography.bodySmall,
                     color = ShivamSilverMuted
+                )
+                Text(
+                    text = "App version v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ShivamSilverMid
                 )
                 Surface(
                     color = ShivamSurfaceElevated,

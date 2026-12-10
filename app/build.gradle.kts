@@ -93,6 +93,11 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  // Robolectric downloads android-all SDK jars from Maven Central at test runtime;
+  // Maven Central rate-limits this sandbox, so fetch from the Aliyun mirror instead.
+  testOptions {
+    unitTests.all { it.systemProperty("robolectric.dependency.repo.url", "https://maven.aliyun.com/repository/central") }
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true

@@ -128,7 +128,7 @@ fun WorkspaceSetupScreen(
             )
             Spacer(modifier = Modifier.height(4.dp))
             Text(
-                text = "अपनी दुकान शुरू करें या टीम कोड से जुड़ें",
+                text = "તમારી દુકાન શરૂ કરો અથવા ટીમ કોડથી જોડાઓ",
                 style = MaterialTheme.typography.bodyMedium,
                 color = ShivamSilverMuted,
                 textAlign = TextAlign.Center

@@ -297,7 +297,7 @@ jobs:
             "versionCode": ${{ steps.ver.outputs.version_code }},
             "versionName": "${{ steps.ver.outputs.version_name }}",
             "apkUrl": "https://github.com/${{ github.repository }}/releases/latest/download/${APK_NAME}",
-            "releaseNotes": "Shivam Yadi ${{ steps.ver.outputs.version_name }}",
+            "releaseNotes": "Mic crash fixed • માઇક ક્રેશ સુધાર્યું • Gujarati UI • Auto voice language",
             "sha256": "${SHA256}"
           }
           JSON

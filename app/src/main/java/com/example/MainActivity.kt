@@ -2,6 +2,7 @@ package com.example
 
 import android.Manifest
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -13,6 +14,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -22,9 +29,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -37,12 +46,11 @@ import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
@@ -66,7 +74,9 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -109,6 +119,7 @@ import com.example.ui.screens.VendorOrderDetailScreen
 import com.example.ui.screens.WorkspaceSetupScreen
 import com.example.ui.theme.ShivamAccentCyan
 import com.example.ui.theme.ShivamBackgroundBrush
+import com.example.ui.theme.ShivamBorderSilver
 import com.example.ui.theme.ShivamBorderSubtle
 import com.example.ui.theme.ShivamDangerCoral
 import com.example.ui.theme.ShivamMidnightMid
@@ -231,13 +242,44 @@ private fun AuthenticatedShivamApp(
 
     val snackbarHostState = remember { SnackbarHostState() }
 
+    // --- Voice language: fully automatic, no selector ---
+    // 1) Remembers the language that last produced a successful recognition (self-learning).
+    // 2) Otherwise auto-detects from the device's configured languages: Gujarati → Hindi → English.
+    var lastVoiceLocale by remember { mutableStateOf<String?>(null) }
+
+    fun resolveVoiceLocale(): String {
+        lastVoiceLocale?.let { return it }
+        context.getSharedPreferences("voice_prefs", Context.MODE_PRIVATE)
+            .getString("last_good_locale", null)
+            ?.takeIf { it.isNotBlank() }
+            ?.let { return it }
+        val locales = context.resources.configuration.locales
+        for (i in 0 until locales.size()) {
+            when (locales.get(i).language) {
+                "gu" -> return "gu-IN"
+                "hi" -> return "hi-IN"
+            }
+        }
+        return "en-IN"
+    }
+
+    fun rememberVoiceLocale(locale: String) {
+        lastVoiceLocale = locale
+        context.getSharedPreferences("voice_prefs", Context.MODE_PRIVATE).edit()
+            .putString("last_good_locale", locale)
+            .apply()
+    }
+
     // Voice Recognizer bound cleanly to composable lifecycle
     val voiceManager = remember(context, viewModel) {
         VoiceRecognizerManager(
             context = context,
             onListeningChanged = { viewModel.onVoiceListeningChanged(it) },
             onPartialResult = { viewModel.onVoicePartialResult(it) },
-            onFinalResult = { spoken -> viewModel.processVoiceOrTextCommand(spoken) },
+            onFinalResult = { spoken ->
+                lastVoiceLocale?.let { rememberVoiceLocale(it) }
+                viewModel.processVoiceOrTextCommand(spoken)
+            },
             onRmsChanged = { viewModel.onVoiceAmplitude(it) },
             onError = { viewModel.onVoiceError(it) }
         )
@@ -251,10 +293,14 @@ private fun AuthenticatedShivamApp(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            runCatching { voiceManager.startListening(uiState.preferredLocale) }
+            runCatching {
+                val locale = resolveVoiceLocale()
+                lastVoiceLocale = locale
+                voiceManager.startListening(locale)
+            }
                 .onFailure {
                     android.util.Log.e("Mic", "startListening after grant failed", it)
-                    viewModel.onVoiceError("Mic start failed. Aap niche type karke order de sakte ho.")
+                    viewModel.onVoiceError("માઇક શરૂ થઈ નથી. નીચે ટાઇપ કરીને ઓર્ડર આપી શકો છો.")
                 }
         } else {
             val activity = context as? Activity
@@ -292,7 +338,9 @@ private fun AuthenticatedShivamApp(
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
             if (granted) {
-                voiceManager.startListening(uiState.preferredLocale)
+                val locale = resolveVoiceLocale()
+                lastVoiceLocale = locale
+                voiceManager.startListening(locale)
             } else {
                 micPermissionRequested = true
                 recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
@@ -408,42 +456,22 @@ private fun AuthenticatedShivamApp(
                         shopName = activeWorkspace.name,
                         memberCount = activeWorkspace.memberUids.size,
                         joinCode = activeWorkspace.joinCode,
+                        logSelected = uiState.selectedTab == HomeTab.ACTIVITY,
+                        onLogClick = { viewModel.selectTab(HomeTab.ACTIVITY) },
                         onTeamClick = { showTeamDialog = true }
                     )
                 }
             },
             bottomBar = {
                 if (selectedVendorSummary == null) {
-                    NavigationBar(
-                        containerColor = ShivamSurfaceCard.copy(alpha = 0.96f),
-                        contentColor = ShivamSilverBright,
-                        tonalElevation = 0.dp
-                    ) {
-                        NavigationBarItem(
-                            selected = uiState.selectedTab == HomeTab.ORDERS,
-                            onClick = { viewModel.selectTab(HomeTab.ORDERS) },
-                            icon = { Icon(Icons.Rounded.Inventory2, contentDescription = null) },
-                            label = { Text(stringResource(R.string.tab_orders)) },
-                            colors = shivamNavItemColors(),
-                            modifier = Modifier.testTag("nav_tab_orders")
-                        )
-                        NavigationBarItem(
-                            selected = uiState.selectedTab == HomeTab.MAPPINGS,
-                            onClick = { viewModel.selectTab(HomeTab.MAPPINGS) },
-                            icon = { Icon(Icons.Rounded.Link, contentDescription = null) },
-                            label = { Text(stringResource(R.string.tab_mappings)) },
-                            colors = shivamNavItemColors(),
-                            modifier = Modifier.testTag("nav_tab_mappings")
-                        )
-                        NavigationBarItem(
-                            selected = uiState.selectedTab == HomeTab.ACTIVITY,
-                            onClick = { viewModel.selectTab(HomeTab.ACTIVITY) },
-                            icon = { Icon(Icons.Rounded.History, contentDescription = null) },
-                            label = { Text(stringResource(R.string.tab_activity)) },
-                            colors = shivamNavItemColors(),
-                            modifier = Modifier.testTag("nav_tab_activity")
-                        )
-                    }
+                    ShivamVoiceBottomBar(
+                        selectedTab = uiState.selectedTab,
+                        isListening = uiState.voiceStatus is VoiceUiStatus.Listening,
+                        isProcessing = uiState.voiceStatus is VoiceUiStatus.Processing,
+                        onOrdersClick = { viewModel.selectTab(HomeTab.ORDERS) },
+                        onBrandsClick = { viewModel.selectTab(HomeTab.MAPPINGS) },
+                        onMicClick = { handleMicTap() }
+                    )
                 }
             }
         ) { innerPadding ->
@@ -486,8 +514,6 @@ private fun AuthenticatedShivamApp(
                             uiState = uiState,
                             vendorSummaries = filteredVendorSummaries,
                             totalPendingItems = bundle.orderItems.size,
-                            onMicClick = { handleMicTap() },
-                            onSelectLocale = { viewModel.setVoiceLocale(it) },
                             onSubmitTypedCommand = { viewModel.processVoiceOrTextCommand(it) },
                             onOpenManualEntry = { showManualDialog = true },
                             onSearchChanged = { q, s -> viewModel.updateSearch(q, s) },
@@ -593,10 +619,10 @@ private fun AuthenticatedShivamApp(
         AlertDialog(
             onDismissRequest = { if (!isDownloadingUpdate) showUpdateDialog = false },
             containerColor = ShivamSurfaceCard,
-            title = { Text("Update Available / नया अपडेट", color = ShivamSilverBright) },
+            title = { Text("Update Available / નવું અપડેટ", color = ShivamSilverBright) },
             text = {
                 Text(
-                    "Shivam Yadi v${pendingUpdate.versionName} ready hai.\n\n${pendingUpdate.releaseNotes.ifBlank { "New improvements and fixes." }}",
+                    "તમારું વર્ઝન: v${BuildConfig.VERSION_NAME}\nનવું વર્ઝન: v${pendingUpdate.versionName}\n\n${pendingUpdate.releaseNotes.ifBlank { "Mic crash fix and improvements." }}",
                     color = ShivamSilverMid
                 )
             },
@@ -633,6 +659,8 @@ private fun ShivamTopHeader(
     shopName: String,
     memberCount: Int,
     joinCode: String,
+    logSelected: Boolean,
+    onLogClick: () -> Unit,
     onTeamClick: () -> Unit
 ) {
     Surface(
@@ -684,28 +712,147 @@ private fun ShivamTopHeader(
                 }
             }
 
-            Surface(
-                onClick = onTeamClick,
-                shape = RoundedCornerShape(12.dp),
-                color = ShivamSurfaceElevated,
-                border = BorderStroke(1.dp, ShivamBorderSubtle),
-                modifier = Modifier.testTag("top_team_code_button")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    onClick = onLogClick,
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (logSelected) ShivamAccentCyan.copy(alpha = 0.18f) else ShivamSurfaceElevated,
+                    border = BorderStroke(1.dp, if (logSelected) ShivamAccentCyan else ShivamBorderSubtle),
+                    modifier = Modifier.testTag("top_log_button")
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.Groups,
-                        contentDescription = stringResource(R.string.cd_team_code),
-                        tint = ShivamAccentCyan,
-                        modifier = Modifier.size(18.dp)
+                        imageVector = Icons.Rounded.History,
+                        contentDescription = stringResource(R.string.tab_activity),
+                        tint = if (logSelected) ShivamAccentCyan else ShivamSilverMuted,
+                        modifier = Modifier
+                            .padding(9.dp)
+                            .size(18.dp)
                     )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = "$joinCode ($memberCount)",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = ShivamSilverBright
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Surface(
+                    onClick = onTeamClick,
+                    shape = RoundedCornerShape(12.dp),
+                    color = ShivamSurfaceElevated,
+                    border = BorderStroke(1.dp, ShivamBorderSubtle),
+                    modifier = Modifier.testTag("top_team_code_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Groups,
+                            contentDescription = stringResource(R.string.cd_team_code),
+                            tint = ShivamAccentCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "$joinCode ($memberCount)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = ShivamSilverBright
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ShivamVoiceBottomBar(
+    selectedTab: HomeTab,
+    isListening: Boolean,
+    isProcessing: Boolean,
+    onOrdersClick: () -> Unit,
+    onBrandsClick: () -> Unit,
+    onMicClick: () -> Unit
+) {
+    val pulseScale by rememberInfiniteTransition(label = "barMicPulse").animateFloat(
+        initialValue = 1f,
+        targetValue = 1.14f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 700, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "barPulseScale"
+    )
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .navigationBarsPadding()
+            .padding(horizontal = 18.dp, vertical = 10.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        // Transparent floating capsule
+        Surface(
+            shape = RoundedCornerShape(50),
+            color = ShivamMidnightMid.copy(alpha = 0.72f),
+            border = BorderStroke(1.dp, ShivamBorderSilver.copy(alpha = 0.30f)),
+            shadowElevation = 10.dp,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(66.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                CapsuleNavItem(
+                    icon = Icons.Rounded.Inventory2,
+                    label = stringResource(R.string.tab_orders),
+                    selected = selectedTab == HomeTab.ORDERS,
+                    onClick = onOrdersClick,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(modifier = Modifier.width(72.dp))
+                CapsuleNavItem(
+                    icon = Icons.Rounded.Link,
+                    label = stringResource(R.string.tab_mappings),
+                    selected = selectedTab == HomeTab.MAPPINGS,
+                    onClick = onBrandsClick,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+
+        // Center mic button (iPhone-style, floats above the capsule)
+        Surface(
+            onClick = onMicClick,
+            enabled = !isProcessing,
+            shape = CircleShape,
+            color = when {
+                isListening -> ShivamDangerCoral
+                isProcessing -> ShivamSurfaceElevated
+                else -> ShivamAccentCyan
+            },
+            shadowElevation = 10.dp,
+            border = BorderStroke(2.dp, ShivamSilverBright.copy(alpha = 0.6f)),
+            modifier = Modifier
+                .size(62.dp)
+                .scale(if (isListening) pulseScale else 1f)
+                .testTag("home_mic_button")
+        ) {
+            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                when {
+                    isProcessing -> CircularProgressIndicator(
+                        modifier = Modifier.size(26.dp),
+                        color = ShivamAccentCyan,
+                        strokeWidth = 2.5.dp
+                    )
+                    isListening -> Icon(
+                        imageVector = Icons.Rounded.Stop,
+                        contentDescription = stringResource(R.string.cd_mic_button),
+                        tint = ShivamSilverBright,
+                        modifier = Modifier.size(28.dp)
+                    )
+                    else -> Icon(
+                        imageVector = Icons.Rounded.Mic,
+                        contentDescription = stringResource(R.string.cd_mic_button),
+                        tint = ShivamOnAccent,
+                        modifier = Modifier.size(30.dp)
                     )
                 }
             }
@@ -714,10 +861,36 @@ private fun ShivamTopHeader(
 }
 
 @Composable
-private fun shivamNavItemColors() = NavigationBarItemDefaults.colors(
-    selectedIconColor = ShivamOnAccent,
-    selectedTextColor = ShivamAccentCyan,
-    indicatorColor = ShivamAccentCyan,
-    unselectedIconColor = ShivamSilverMuted,
-    unselectedTextColor = ShivamSilverMuted
-)
+private fun CapsuleNavItem(
+    icon: ImageVector,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        color = Color.Transparent,
+        modifier = modifier.fillMaxHeight()
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center,
+            modifier = Modifier.fillMaxHeight()
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (selected) ShivamAccentCyan else ShivamSilverMuted,
+                modifier = Modifier.size(22.dp)
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (selected) ShivamAccentCyan else ShivamSilverMuted,
+                maxLines = 1
+            )
+        }
+    }
+}
