@@ -74,9 +74,15 @@ fun AssignVendorPromptDialog(
     knownVendors: List<String>,
     isSubmitting: Boolean,
     onConfirmVendor: (String) -> Unit,
+    onPromptEdited: (company: String, product: String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var vendorInput by remember(prompt.companyKey) { mutableStateOf("") }
+    var vendorInput by remember(prompt.submissionId) { mutableStateOf("") }
+    var companyInput by remember(prompt.submissionId) { mutableStateOf(prompt.companyName) }
+    var productInput by remember(prompt.submissionId) {
+        mutableStateOf(prompt.queuedItems.firstOrNull()?.productName.orEmpty())
+    }
+    val productEditable = prompt.queuedItems.size == 1
 
     AlertDialog(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
@@ -100,7 +106,7 @@ fun AssignVendorPromptDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Which vendor supplies \"${prompt.companyName}\"?\n(${prompt.companyName} નો માલ કયા વેન્ડર પાસેથી આવે છે?)",
+                    text = "Which vendor supplies \"${prompt.effectiveCompanyName}\"?\n(${prompt.effectiveCompanyName} નો માલ કયા વેન્ડર પાસેથી આવે છે?)",
                     style = MaterialTheme.typography.bodyMedium,
                     color = ShivamSilverBright
                 )
@@ -109,6 +115,46 @@ fun AssignVendorPromptDialog(
                     text = "વેન્ડરનું નામ બોલો — mic સ્વતઃ સાંભળશે • Or pick/type below",
                     style = MaterialTheme.typography.labelSmall,
                     color = ShivamAccentCyan
+                )
+
+                // The brand/product split below is the app's best guess for a brand it
+                // has never heard. Staff can fix it once — the correction is learned.
+                Text(
+                    text = "Brand / product (check & fix if needed):",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = ShivamSilverMuted
+                )
+                OutlinedTextField(
+                    value = companyInput,
+                    onValueChange = {
+                        companyInput = it.take(80)
+                        onPromptEdited(companyInput, productInput)
+                    },
+                    label = { Text("Brand / Company (e.g. Beauty People)") },
+                    singleLine = true,
+                    colors = shivamTextFieldColors(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("assign_company_input")
+                )
+                OutlinedTextField(
+                    value = productInput,
+                    onValueChange = {
+                        productInput = it.take(120)
+                        onPromptEdited(companyInput, productInput)
+                    },
+                    enabled = productEditable,
+                    label = {
+                        Text(
+                            if (productEditable) "Product (e.g. nail) — optional"
+                            else "Product fields from voice kept as heard"
+                        )
+                    },
+                    singleLine = true,
+                    colors = shivamTextFieldColors(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("assign_product_input")
                 )
 
                 Surface(
@@ -123,7 +169,7 @@ fun AssignVendorPromptDialog(
                             color = ShivamAccentCyan
                         )
                         Spacer(modifier = Modifier.height(4.dp))
-                        prompt.queuedItems.forEach { item ->
+                        prompt.effectiveItems.forEach { item ->
                             Text(
                                 text = "• ${item.productName} – ${item.quantity} ${item.unit}",
                                 style = MaterialTheme.typography.bodySmall,
@@ -173,7 +219,7 @@ fun AssignVendorPromptDialog(
                 )
 
                 Text(
-                    text = "Saved permanently — next time \"${prompt.companyName}\" will auto-add to this vendor for all staff.",
+                    text = "New vendor? Just type the new name — it is created automatically.\nSaved permanently — next time \"${prompt.effectiveCompanyName}\" will auto-add to this vendor for all staff.",
                     style = MaterialTheme.typography.bodySmall,
                     color = ShivamSilverMuted
                 )
@@ -182,7 +228,7 @@ fun AssignVendorPromptDialog(
         confirmButton = {
             Button(
                 onClick = { onConfirmVendor(vendorInput) },
-                enabled = !isSubmitting && vendorInput.isNotBlank(),
+                enabled = !isSubmitting && vendorInput.isNotBlank() && companyInput.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = ShivamAccentCyan,
                     contentColor = ShivamOnAccent

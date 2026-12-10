@@ -131,8 +131,20 @@ data class PendingMappingPrompt(
     val companyName: String,
     val companyKey: String,
     val queuedItems: List<ParsedOrderLine>,
-    val submissionId: String
-)
+    val submissionId: String,
+    /** Staff-corrected brand name typed in the ask dialog (guess split is often wrong for new brands). */
+    val editedCompanyName: String? = null,
+    /** Staff-corrected queued lines after editing brand/product in the ask dialog. */
+    val editedItems: List<ParsedOrderLine>? = null
+) {
+    /** The company name that should be saved/used — the staff correction when present. */
+    val effectiveCompanyName: String
+        get() = editedCompanyName?.takeIf { it.isNotBlank() } ?: companyName
+
+    /** The queued lines that should be committed — staff corrections applied when present. */
+    val effectiveItems: List<ParsedOrderLine>
+        get() = editedItems ?: queuedItems
+}
 
 data class ClearVendorOrdersResult(
     val requestedCount: Int,

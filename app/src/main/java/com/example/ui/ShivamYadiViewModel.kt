@@ -637,14 +637,32 @@ class ShivamYadiViewModel(
                         }
                     }
                     VoiceIntent.UNKNOWN -> {
-                        clearCommandInFlight()
-                        _uiState.update {
-                            it.copy(
-                                voiceStatus = VoiceUiStatus.Idle,
-                                errorMessage = parsed.assistantNote.ifBlank {
-                                    "સમજાયું નથી. આ રીતે બોલો: 'Crazy Cat PIN number 1, 20 box' અથવા 'Crazy Cat નો ઓર્ડર બતાવો'."
-                                }
+                        // NEVER dead-end with an error. If the spoken words look like a
+                        // brand/product mention ("beauty people nail"), route them through
+                        // the normal order flow — an unmapped brand opens the vendor-ask
+                        // dialog where staff says the vendor once and the app learns it.
+                        val mention = LocalVoiceCommandParser.extractOrderMention(utterance)
+                        val lines = if (mention.isNotBlank()) {
+                            LocalVoiceCommandParser.bareMentionOrderLines(
+                                mention,
+                                knownCompanies,
+                                (if (workspace.id.isNotBlank()) VoiceVocabulary.companyAliases(appContext, workspace.id) else emptyMap())
                             )
+                        } else {
+                            emptyList()
+                        }
+                        if (lines.isNotEmpty()) {
+                            routeParsedOrderLines(workspace, lines)
+                        } else {
+                            clearCommandInFlight()
+                            _uiState.update {
+                                it.copy(
+                                    voiceStatus = VoiceUiStatus.Idle,
+                                    errorMessage = parsed.assistantNote.ifBlank {
+                                        "સમજાયું નથી. આ રીતે બોલો: 'Crazy Cat PIN number 1, 20 box' અથવા 'Beauty People nail'."
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -842,6 +860,11 @@ class ShivamYadiViewModel(
     /**
      * Saves the newly provided Company -> Vendor mapping permanently and commits all queued
      * items for that company into the vendor's shared pending order list.
+     *
+     * Uses the STAFF-CORRECTED brand/product from the ask dialog (effectiveCompanyName /
+     * effectiveItems) and self-learns: the original spoken guess is remembered as an alias
+     * for the corrected brand, so mispronunciations ("Buti pipal" → "Beauty People")
+     * resolve instantly next time. A vendor name that doesn't exist yet is created here.
      */
     fun confirmVendorForQueuedCompany(vendorName: String) {
         val workspace = workspaceBundle.value.activeWorkspace ?: return
@@ -853,11 +876,14 @@ class ShivamYadiViewModel(
         }
         if (_uiState.value.isSubmitting) return
 
+        val correctedCompany = currentPrompt.effectiveCompanyName
+        val linesToCommit = currentPrompt.effectiveItems.map { it.copy(companyName = correctedCompany) }
+
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmitting = true, errorMessage = null) }
             val mapRes = repository.saveCompanyMapping(
                 workspace = workspace,
-                companyName = currentPrompt.companyName,
+                companyName = correctedCompany,
                 vendorName = cleanVendor,
                 actorName = currentUserName
             )
@@ -874,20 +900,30 @@ class ShivamYadiViewModel(
             val addRes = repository.addOrAggregateOrderItems(
                 workspace = workspace,
                 vendorName = cleanVendor,
-                lines = currentPrompt.queuedItems,
+                lines = linesToCommit,
                 submissionId = currentPrompt.submissionId,
                 actorName = currentUserName
             )
             addRes.fold(
                 onSuccess = { count ->
+                    // Self-learning: remember the spoken guess → corrected brand mapping.
+                    if (workspace.id.isNotBlank()) {
+                        VoiceVocabulary.learnCompany(appContext, workspace.id, currentPrompt.companyName, correctedCompany)
+                        VoiceVocabulary.learnCompaniesFromUtterance(
+                            appContext,
+                            workspace.id,
+                            _uiState.value.lastSpokenTranscript,
+                            listOf(correctedCompany)
+                        )
+                    }
                     _uiState.update { state ->
                         val remaining = state.pendingMappingQueue.drop(1)
                             .filterNot { it.companyKey == currentPrompt.companyKey && it.submissionId == currentPrompt.submissionId }
                         state.copy(
                             isSubmitting = false,
                             pendingMappingQueue = remaining,
-                            bannerMessage = "Mapped ${currentPrompt.companyName} → $cleanVendor & added $count item(s)!",
-                            ttsSpeak = state.ttsSpeak ?: "${currentPrompt.companyName} હવે $cleanVendor પાસે જશે. ઓર્ડર ઉમેરાઈ ગયો."
+                            bannerMessage = "Mapped $correctedCompany → $cleanVendor & added $count item(s)!",
+                            ttsSpeak = state.ttsSpeak ?: "$correctedCompany હવે $cleanVendor પાસે જશે. ઓર્ડર ઉમેરાઈ ગયું."
                         )
                     }
                 },
@@ -900,6 +936,32 @@ class ShivamYadiViewModel(
                     }
                 }
             )
+        }
+    }
+
+    /**
+     * Staff edited the brand/product fields inside the vendor-ask dialog (the automatic
+     * brand/product split is only a best guess for a brand the shop has never ordered).
+     * The correction is stored on the pending prompt — confirming later (typed Save or a
+     * spoken vendor name) commits it and teaches the vocabulary. Prompt identity keys stay
+     * stable so the TTS question is not repeated while staff is typing.
+     */
+    fun editCurrentMappingPrompt(editedCompany: String, editedProduct: String) {
+        _uiState.update { state ->
+            val first = state.pendingMappingQueue.firstOrNull() ?: return@update state
+            val cleanCompany = TextNormalizer.normalizeDisplay(editedCompany, 80)
+            val items = if (first.queuedItems.size == 1 && editedProduct.isNotBlank()) {
+                first.queuedItems.map {
+                    it.copy(companyName = cleanCompany, productName = TextNormalizer.normalizeDisplay(editedProduct, 120))
+                }
+            } else {
+                first.queuedItems.map { it.copy(companyName = cleanCompany) }
+            }
+            val edited = first.copy(
+                editedCompanyName = cleanCompany,
+                editedItems = items
+            )
+            state.copy(pendingMappingQueue = listOf(edited) + state.pendingMappingQueue.drop(1))
         }
     }
 
@@ -929,21 +991,22 @@ class ShivamYadiViewModel(
         // Learn: this spoken vendor form → canonical vendor name.
         if (workspace.id.isNotBlank()) {
             VoiceVocabulary.learnVendor(appContext, workspace.id, raw, chosen)
-            // Learn: how the company name was actually pronounced in the original command.
+            // Learn: how the company name was actually pronounced in the original command,
+            // using the (possibly staff-corrected) brand so "buti pipal" → "Beauty People" sticks.
             VoiceVocabulary.learnCompaniesFromUtterance(
                 appContext,
                 workspace.id,
                 _uiState.value.lastSpokenTranscript,
-                listOf(prompt.companyName)
+                listOf(prompt.effectiveCompanyName)
             )
         }
 
         _uiState.update {
             it.copy(
                 ttsSpeak = if (isNewVendor) {
-                    "નવો વેન્ડર $chosen ઉમેરાયો. ${prompt.companyName} હવે $chosen પાસે જશે."
+                    "નવો વેન્ડર $chosen ઉમેરાયો. ${prompt.effectiveCompanyName} હવે $chosen પાસે જશે."
                 } else {
-                    "${prompt.companyName} હવે $chosen પાસે જશે."
+                    "${prompt.effectiveCompanyName} હવે $chosen પાસે જશે."
                 }
             )
         }

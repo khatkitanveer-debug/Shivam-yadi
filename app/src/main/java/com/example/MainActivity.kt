@@ -586,6 +586,7 @@ private fun AuthenticatedShivamApp(
             knownVendors = knownVendors,
             isSubmitting = uiState.isSubmitting,
             onConfirmVendor = { vendor -> viewModel.confirmVendorForQueuedCompany(vendor) },
+            onPromptEdited = { company, product -> viewModel.editCurrentMappingPrompt(company, product) },
             onDismiss = { viewModel.dismissCurrentMappingPrompt() }
         )
     }
@@ -599,7 +600,15 @@ private fun AuthenticatedShivamApp(
                 context,
                 Manifest.permission.RECORD_AUDIO
             ) == PackageManager.PERMISSION_GRANTED
-            ttsManager.speak("${prompt.companyName} — કયા વેન્ડર પાસેથી આવે છે? વેન્ડરનું નામ બોલો.") {
+            // Speak the full mention ("beauty people nail") so staff knows exactly what
+            // the app is asking about, not just the guessed brand fragment.
+            val productWords = prompt.effectiveItems.joinToString(" ") { it.productName }
+                .split(" ").distinct().take(6).joinToString(" ")
+            val about = listOf(prompt.effectiveCompanyName, productWords)
+                .filter { it.isNotBlank() }
+                .distinct()
+                .joinToString(" ")
+            ttsManager.speak("$about — કયા વેન્ડર પાસેથી આવે છે? વેન્ડરનું નામ બોલો.") {
                 if (granted) {
                     runCatching {
                         val locale = resolveVoiceLocale()

@@ -204,6 +204,32 @@ object VoiceVocabulary {
         return sa.length >= 3 && sb.length >= 3 && similarity(sa, sb) >= 0.72
     }
 
+    /**
+     * STRICT resolution used for intent detection (bare spoken name alone): exact name,
+     * learned alias, or initials only. No fuzzy/containment — "beauty kajal" (an order for
+     * product kajal) must NOT be mistaken for a search of "Beauty People".
+     */
+    fun strictMatchTerm(
+        spoken: String,
+        candidates: List<String>,
+        aliases: Map<String, String> = emptyMap()
+    ): String? {
+        val raw = spoken.trim()
+        if (raw.isBlank()) return null
+        val key = TextNormalizer.toFirestoreKey(raw, 80)
+        if (key.isBlank()) return null
+        val candidateKeys = candidates.associateBy { TextNormalizer.toFirestoreKey(it, 80) }
+        candidateKeys[key]?.let { return it }
+        aliases[key]?.let { canonical ->
+            candidateKeys.values.firstOrNull { it.equals(canonical, ignoreCase = true) }?.let { return it }
+            candidateKeys[TextNormalizer.toFirestoreKey(canonical, 80)]?.let { return it }
+        }
+        for ((candKey, candName) in candidateKeys) {
+            if (initialsMatch(key, candKey)) return candName
+        }
+        return null
+    }
+
     /** Consonant skeleton: vowels removed ("beauty_people" → "btyppl"). Phonetic-ish key for fuzzy matching. */
     private fun consonantSkeleton(key: String): String {
         if (key.isBlank()) return ""

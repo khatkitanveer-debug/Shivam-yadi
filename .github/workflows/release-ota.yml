@@ -297,7 +297,7 @@ jobs:
             "versionCode": ${{ steps.ver.outputs.version_code }},
             "versionName": "${{ steps.ver.outputs.version_name }}",
             "apkUrl": "https://github.com/${{ github.repository }}/releases/latest/download/${APK_NAME}",
-            "releaseNotes": "Stop par instant result • TTS voice replies • Voice se vendor set • Self-learning names",
+            "releaseNotes": "Naya brand bolo — app vendor puchega aur seekhega • New products never error, app asks vendor • Smart alias matching",
             "sha256": "${SHA256}"
           }
           JSON

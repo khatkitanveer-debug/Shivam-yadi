@@ -33,12 +33,117 @@ object LocalVoiceCommandParser {
         val search = detectSearch(raw, lower, knownCompanies, knownVendors, companyAliases, vendorAliases)
         if (search != null) return search
 
+        // A bare known name ("crazy cat order", "mitali") with no quantity spoken is a
+        // SHOW request, not an add — do this before the add parsing kicks in. STRICT
+        // matching only: fuzzy would misroute "beauty kajal" (an order) into a search.
+        if (!raw.contains(Regex("\\d"))) {
+            val quickMention = extractOrderMention(raw)
+            if (quickMention.isNotBlank() && quickMention.split(Regex("\\s+")).size <= 2) {
+                val companyHit = VoiceVocabulary.strictMatchTerm(quickMention, knownCompanies, companyAliases)
+                if (companyHit != null) {
+                    return ParsedVoiceCommand(VoiceIntent.SEARCH_COMPANY, companyHit, emptyList(), "Company search")
+                }
+                val vendorHit = VoiceVocabulary.strictMatchTerm(quickMention, knownVendors, vendorAliases)
+                if (vendorHit != null) {
+                    return ParsedVoiceCommand(VoiceIntent.SEARCH_VENDOR, vendorHit, emptyList(), "Vendor search")
+                }
+            }
+        }
+
         val items = parseAddItems(raw, knownCompanies, companyAliases)
         if (items.isNotEmpty()) {
             return ParsedVoiceCommand(VoiceIntent.ADD_ORDER, "", items, "Parsed on device")
         }
 
         return ParsedVoiceCommand(VoiceIntent.UNKNOWN, "", emptyList(), "")
+    }
+
+    // ------------------------------------------------------------------ bare mention
+
+    /**
+     * Command verbs / filler words that carry no product meaning. Anything spoken around
+     * them is treated as the brand/product mention itself ("beauty people nail",
+     * "please add crazy cat kajal"). Exact token match only, so real names are safe.
+     */
+    private val mentionFillerTokens = setOf(
+        // Hinglish/English verbs + fillers
+        "add", "adds", "karo", "kar", "kro", "kardo", "karna", "do", "de", "dedo",
+        "daalo", "dalo", "daal", "daaldo", "maaldo", "maldo",
+        "nakh", "nakho", "nakhdo", "lakh", "lakho", "likh", "likho", "likhdo",
+        "bana", "banao", "banado", "mangwa", "mangavo", "mangva",
+        "bhej", "bhejo", "bhejdo", "chahiye", "chahiya", "joie", "joiye",
+        "order", "orders", "ordar", "list", "entry", "entries",
+        "please", "plz", "plzz", "pls", "jaldi", "abhi", "have", "atare", "pere",
+        // greetings / auxiliary verbs
+        "hello", "hi", "hey", "namaste", "namaskar", "ok", "okay", "acha", "achha",
+        "theek", "thik", "haan", "han", "ha", "nahi", "nah", "yes", "yeah", "sorry",
+        "thanks", "thank", "thanx", "hai", "hain", "ho", "tha", "thi", "che", "chhe",
+        // particles / possessives
+        "ka", "ki", "ke", "no", "nu", "ni", "na", "ne", "ma", "thi", "par",
+        // Gujarati script verbs
+        "કરો", "કરજો", "કરવું", "ઉમેરો", "ઉમેરી", "નાખો", "મોકલો", "લખો", "જોઈએ", "આપો", "આપી", "કરે",
+        // Hindi script verbs
+        "करो", "करदो", "डालो", "डालदो", "भेजो", "चाहिए", "लिखो", "मंगवाओ", "कर", "दो", "दे"
+    )
+
+    /** True when the token contains a digit (quantity fragments like "20", "500gm"). */
+    private fun numericLike(token: String): Boolean = token.matches(Regex(".*\\d.*"))
+
+    /** Unit words alone are quantity fragments, never a brand ("20" stripped leaves "box"). */
+    private val unitWords = setOf(
+        "box", "boxes", "pcs", "pc", "piece", "pieces", "doz", "dozen", "carton", "ctn",
+        "packet", "pkt", "pack", "kg", "kilo", "set", "bag", "unit", "number",
+        "બોક્સ", "પીસ", "ડઝન", "પેટી", "પેકેટ", "બોરી", "કિલો", "સેટ",
+        "बॉक्स", "पीस", "दर्जन", "पेटी", "पैकेट", "बोरी", "किलो", "सेट"
+    )
+
+    /**
+     * Strips command verbs/fillers from the utterance and returns the remaining
+     * brand/product mention ("beauty people nail add karo" → "beauty people nail").
+     * Returns "" when nothing meaningful was spoken.
+     */
+    fun extractOrderMention(raw: String): String {
+        val tokens = raw.trim()
+            .split(Regex("[\\s,.;!?।]+"))
+            .filter { it.isNotBlank() }
+            .filterNot { it.lowercase() in mentionFillerTokens }
+            .filterNot { it.all { ch -> ch.isDigit() } }
+        val text = tokens.joinToString(" ").trim(' ', ',', '-', ':')
+        return TextNormalizer.normalizeDisplay(text, 120)
+    }
+
+    /**
+     * Builds order line(s) from a bare brand/product mention with no quantity spoken.
+     * This is what lets a NEW brand reach the vendor-ask flow instead of an error:
+     * "beauty people nail" → line(Beauty people, nail, 1 Box). Empty when the mention
+     * is a pure quantity fragment or gibberish that cannot be a brand.
+     */
+    fun bareMentionOrderLines(
+        mention: String,
+        knownCompanies: List<String>,
+        companyAliases: Map<String, String>,
+        lastCompany: String = ""
+    ): List<ParsedOrderLine> {
+        val text = mention.trim()
+        if (text.length < 2) return emptyList()
+        val tokens = text.split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (tokens.isEmpty() || tokens.all { numericLike(it) }) return emptyList()
+        if (tokens.size == 1 && lastCompany.isBlank()) {
+            val lone = tokens.first()
+            if (lone.lowercase() in unitWords) return emptyList()
+            val name = TextNormalizer.normalizeDisplay(lone, 80)
+            return listOf(ParsedOrderLine(name, normalizeProduct(name), 1L, "Box"))
+        }
+        val (company, product) = splitCompanyAndProduct(text, lastCompany, knownCompanies, companyAliases)
+        if (company.isBlank()) return emptyList()
+        return listOf(
+            ParsedOrderLine(
+                TextNormalizer.normalizeDisplay(company, 80),
+                normalizeProduct(product.ifBlank { company }),
+                1L,
+                "Box"
+            )
+        )
     }
 
     private fun detectSearch(
@@ -95,14 +200,33 @@ object LocalVoiceCommandParser {
             if (parsed != null) {
                 if (parsed.companyName.isNotBlank()) lastCompany = parsed.companyName
                 results += parsed
-            } else {
-                // Try multiple entries inside one segment: "<company> pin 1 20 box pin 2 40 box"
-                val multi = parseMultiItemSegment(segment, lastCompany, knownCompanies, companyAliases)
-                if (multi.isNotEmpty()) {
-                    lastCompany = multi.last().companyName.ifBlank { lastCompany }
-                    results += multi
-                }
+                continue
             }
+            // Try multiple entries inside one segment: "<company> pin 1 20 box pin 2 40 box"
+            val multi = parseMultiItemSegment(segment, lastCompany, knownCompanies, companyAliases)
+            if (multi.isNotEmpty()) {
+                lastCompany = multi.last().companyName.ifBlank { lastCompany }
+                results += multi
+                continue
+            }
+            // Bare brand/product mention with no quantity and no verb
+            // ("beauty people nail") — becomes an order candidate so a NEW brand
+            // reaches the vendor-ask flow instead of a dead-end error. Comma-separated
+            // mentions become separate items with the brand carried forward.
+            segment.split(Regex("\\s*,\\s*"))
+                .filter { it.isNotBlank() }
+                .forEach { part ->
+                    val bare = bareMentionOrderLines(
+                        extractOrderMention(part),
+                        knownCompanies,
+                        companyAliases,
+                        lastCompany
+                    )
+                    if (bare.isNotEmpty()) {
+                        lastCompany = bare.last().companyName.ifBlank { lastCompany }
+                        results += bare
+                    }
+                }
         }
         return results
     }
@@ -219,15 +343,27 @@ object LocalVoiceCommandParser {
             // No explicit company: treat as product under carried-forward company.
             return TextNormalizer.normalizeDisplay(lastCompany, 80) to text
         }
-        // Heuristic: first 1-3 words as company when there are 4+ tokens, else fail-safe split.
-        return if (tokens.size >= 4) {
-            val company = tokens.take(2).joinToString(" ")
-            val product = tokens.drop(2).joinToString(" ")
-            TextNormalizer.normalizeDisplay(company, 80) to product
-        } else if (tokens.size >= 2) {
-            TextNormalizer.normalizeDisplay(tokens.first(), 80) to tokens.drop(1).joinToString(" ")
-        } else {
-            "" to text
+        // Heuristic: brands in this trade are usually 2 words ("Crazy Cat", "Beauty People").
+        // A numeric token near the product means the brand is shorter ("amul butter 500 gm").
+        return when {
+            tokens.size >= 4 -> {
+                if (numericLike(tokens[2])) {
+                    TextNormalizer.normalizeDisplay(tokens.first(), 80) to tokens.drop(1).joinToString(" ")
+                } else {
+                    TextNormalizer.normalizeDisplay(tokens.take(2).joinToString(" "), 80) to tokens.drop(2).joinToString(" ")
+                }
+            }
+            tokens.size == 3 -> {
+                if (numericLike(tokens[1]) || numericLike(tokens[2])) {
+                    TextNormalizer.normalizeDisplay(tokens.first(), 80) to tokens.drop(1).joinToString(" ")
+                } else {
+                    TextNormalizer.normalizeDisplay(tokens.take(2).joinToString(" "), 80) to tokens.drop(2).joinToString(" ")
+                }
+            }
+            tokens.size == 2 -> {
+                TextNormalizer.normalizeDisplay(tokens.first(), 80) to tokens.drop(1).joinToString(" ")
+            }
+            else -> "" to text
         }
     }
 
