@@ -251,7 +251,11 @@ private fun AuthenticatedShivamApp(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            voiceManager.startListening(uiState.preferredLocale)
+            runCatching { voiceManager.startListening(uiState.preferredLocale) }
+                .onFailure {
+                    android.util.Log.e("Mic", "startListening after grant failed", it)
+                    viewModel.onVoiceError("Mic start failed. Aap niche type karke order de sakte ho.")
+                }
         } else {
             val activity = context as? Activity
             val permanentlyDenied = micPermissionRequested &&
@@ -277,19 +281,25 @@ private fun AuthenticatedShivamApp(
     }
 
     fun handleMicTap() {
-        if (uiState.voiceStatus is VoiceUiStatus.Listening) {
-            voiceManager.stopListening()
-            return
-        }
-        val granted = ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-        if (granted) {
-            voiceManager.startListening(uiState.preferredLocale)
-        } else {
-            micPermissionRequested = true
-            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+        // Mic tap must NEVER crash the app; any framework-level failure surfaces as a hint.
+        runCatching {
+            if (uiState.voiceStatus is VoiceUiStatus.Listening) {
+                voiceManager.stopListening()
+                return
+            }
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                voiceManager.startListening(uiState.preferredLocale)
+            } else {
+                micPermissionRequested = true
+                recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        }.onFailure { t ->
+            android.util.Log.e("Mic", "Mic tap failed", t)
+            viewModel.onVoiceError("Mic start failed. Aap niche type karke order de sakte ho.")
         }
     }
 

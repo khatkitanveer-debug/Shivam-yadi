@@ -23,7 +23,12 @@ class VoiceRecognizerManager(
     @Volatile private var terminalHandled = false
     @Volatile private var lastStartMs = 0L
 
-    fun isAvailable(): Boolean = SpeechRecognizer.isRecognitionAvailable(context)
+    fun isAvailable(): Boolean = try {
+        SpeechRecognizer.isRecognitionAvailable(context)
+    } catch (t: Throwable) {
+        Log.w(VOICE_TAG, "isRecognitionAvailable threw", t)
+        false
+    }
 
     fun isLocaleSupported(localeTag: String): Boolean {
         // Lightweight check: Android speech may still handle it even if package query is unavailable.
@@ -133,8 +138,10 @@ class VoiceRecognizerManager(
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, true)
             }
             recognizer.startListening(intent)
-        } catch (e: Exception) {
-            Log.e(VOICE_TAG, "Failed to start SpeechRecognizer", e)
+        } catch (t: Throwable) {
+            // SpeechRecognizer can throw framework-level errors (Error/RuntimeException subclasses)
+            // on some OEM builds; never let a mic tap crash the app.
+            Log.e(VOICE_TAG, "Failed to start SpeechRecognizer", t)
             terminalHandled = true
             activeListening = false
             onListeningChanged(false)
@@ -152,7 +159,7 @@ class VoiceRecognizerManager(
             speechRecognizer?.stopListening()
             speechRecognizer?.cancel()
             speechRecognizer?.destroy()
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
         } finally {
             speechRecognizer = null
         }
