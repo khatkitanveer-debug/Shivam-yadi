@@ -27,6 +27,7 @@ class VoiceRecognizerManager(
     @Volatile private var activeListening = false
     @Volatile private var terminalHandled = true
     @Volatile private var awaitingManualResult = false
+    @Volatile private var hasSpeechBegun = false
     @Volatile private var lastStartMs = 0L
 
     fun isAvailable(): Boolean = try {
@@ -43,27 +44,36 @@ class VoiceRecognizerManager(
     }
 
     /**
-     * User tapped the mic to STOP early. We must call SpeechRecognizer.stopListening()
-     * (NOT cancel) so the service finalizes and delivers onResults for what was already
-     * spoken. cancel() would silently discard the speech — that was the "jo bolte hai wo
-     * type nahi hota / stop ke baad response nahi" bug. A watchdog guarantees a terminal
-     * callback even if the OEM service stalls.
+     * User tapped the mic to STOP early — this must feel instant ("wapis dabane par ruk
+     * jana chahiye"):
+     *
+     * - Speech never started (accidental tap): hard-cancel immediately. No stopListening
+     *   round-trip, no watchdog, no error popup — the mic goes idle the same moment.
+     * - Speech already started: stopListening() (NOT cancel) so the service finalizes and
+     *   delivers onResults for what was already spoken. cancel() would silently discard
+     *   the speech — that was the "jo bolte hai wo type nahi hota" bug. A short watchdog
+     *   guarantees a terminal callback even if the OEM service stalls.
      */
     fun requestManualStop() {
-        val recognizer = speechRecognizer
-        if (recognizer == null || !activeListening || terminalHandled) {
+        if (!activeListening || terminalHandled) {
             if (activeListening) {
                 activeListening = false
                 runCatching { onListeningChanged(false) }
             }
             return
         }
+        if (!hasSpeechBegun) {
+            // Accidental tap with nothing spoken: cancel instantly and silently.
+            finishSession(notifyError = false)
+            return
+        }
         activeListening = false
         runCatching { onListeningChanged(false) }
         runCatching { onRmsChanged(0f) }
         awaitingManualResult = true
+        val recognizer = speechRecognizer
         try {
-            recognizer.stopListening()
+            recognizer?.stopListening()
         } catch (t: Throwable) {
             Log.e(VOICE_TAG, "manual stopListening threw", t)
             finishSession(notifyError = true, message = "Voice input was interrupted. Please tap mic and try again.")
@@ -75,7 +85,7 @@ class VoiceRecognizerManager(
                 Log.w(VOICE_TAG, "Manual stop watchdog fired; no result arrived")
                 finishSession(notifyError = true, message = "Could not hear clearly. Please speak again or type below.")
             }
-        }.also { mainHandler.postDelayed(it, 6000L) }
+        }.also { mainHandler.postDelayed(it, 3000L) }
     }
 
     fun startListening(localeTag: String) {
@@ -93,6 +103,7 @@ class VoiceRecognizerManager(
         }
         cancelSessionInternal()
         terminalHandled = false
+        hasSpeechBegun = false
         try {
             // Reuse the recognizer across sessions when possible: creating one costs
             // 100-300ms per tap on many devices — that was the main "mic delay".
@@ -114,7 +125,9 @@ class VoiceRecognizerManager(
                     }.onFailure { Log.e(VOICE_TAG, "onReadyForSpeech callback failed", it) }
                 }
 
-                override fun onBeginningOfSpeech() = Unit
+                override fun onBeginningOfSpeech() {
+                    runCatching { hasSpeechBegun = true }
+                }
 
                 override fun onRmsChanged(rmsdB: Float) {
                     runCatching {
@@ -171,7 +184,6 @@ class VoiceRecognizerManager(
                         runCatching { onError("No speech recognized. Please try again.") }
                     }
                 }
-
                 override fun onPartialResults(partialResults: Bundle?) {
                     if (terminalHandled) return
                     runCatching {
@@ -198,9 +210,12 @@ class VoiceRecognizerManager(
                 putExtra(RecognizerIntent.EXTRA_ENABLE_LANGUAGE_DETECTION, true)
                 // Extra is a plain string key: newer Google speech builds honor it, older ones ignore it.
                 putExtra("android.speech.extra.LANGUAGE_SWITCH_MAX_SWITCH_TIME_MS", 30_000L)
-                // Shorter silences = faster "stop → response". (2200/1800 felt like a hang.)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1400L)
-                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1000L)
+                // Longer silences let long speeches with natural pauses finish fully
+                // ("lambi baat poori sune"), while still ending reasonably fast after the
+                // speaker truly stops. (1400/1000 cut people off mid-sentence; 2200/1800
+                // made stop feel like a hang — this is the balance.)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 2200L)
+                putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
                 // Cloud recognizer: far more accurate for Gujarati/Hindi/Hinglish and usually
                 // faster than the on-device fallback; PREFER_OFFLINE=true made many devices
                 // return ERROR_CLIENT / drop partial results.
@@ -223,6 +238,7 @@ class VoiceRecognizerManager(
         terminalHandled = true
         activeListening = false
         awaitingManualResult = false
+        hasSpeechBegun = false
         manualStopWatchdog?.let { mainHandler.removeCallbacks(it) }
         manualStopWatchdog = null
         runCatching { onListeningChanged(false) }
@@ -242,6 +258,7 @@ class VoiceRecognizerManager(
         manualStopWatchdog = null
         activeListening = false
         awaitingManualResult = false
+        hasSpeechBegun = false
         try {
             speechRecognizer?.cancel()
         } catch (_: Throwable) {
@@ -253,6 +270,7 @@ class VoiceRecognizerManager(
         terminalHandled = true
         activeListening = false
         awaitingManualResult = false
+        hasSpeechBegun = false
         manualStopWatchdog?.let { mainHandler.removeCallbacks(it) }
         manualStopWatchdog = null
         runCatching {

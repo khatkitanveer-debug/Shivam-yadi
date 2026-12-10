@@ -6,9 +6,6 @@
     <string name="tab_orders">ઓર્ડર</string>
     <string name="tab_mappings">બ્રાન્ડ</string>
     <string name="tab_activity">રેકોર્ડ</string>
-    <string name="voice_hint_idle">બોલવા માટે માઇક દબાવો</string>
-    <string name="voice_hint_listening">સાંભળી રહ્યો છું…</string>
-    <string name="voice_hint_processing">ઓર્ડર સમજી રહ્યો છું…</string>
     <string name="order_given_clear_list">ઓર્ડર આપી દીધો – લિસ્ટ સાફ કરો</string>
     <string name="order_given_clear_list_hi">ઓર્ડર આપી દીધો – લિસ્ટ સાફ કરો</string>
     <string name="manual_entry">ઓર્ડર લખો</string>

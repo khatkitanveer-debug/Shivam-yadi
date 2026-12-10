@@ -1,12 +1,6 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,7 +20,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -57,7 +50,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -220,8 +212,7 @@ fun HomeVoiceScreen(
             item(key = "empty_orders") {
                 EmptyVendorOrdersCard(
                     hasQuery = uiState.searchQuery.isNotBlank(),
-                    onClearSearch = { onSearchChanged("", SearchScope.ALL) },
-                    onTrySample = { onSubmitTypedCommand("Crazy Cat PIN number 1, 20 box. PIN number 2, 40 box.") }
+                    onClearSearch = { onSearchChanged("", SearchScope.ALL) }
                 )
             }
         } else {
@@ -249,17 +240,6 @@ private fun VoiceHeroCard(
     val isListening = voiceStatus is VoiceUiStatus.Listening
     val isProcessing = voiceStatus is VoiceUiStatus.Processing
 
-    val infiniteTransition = rememberInfiniteTransition(label = "micPulse")
-    val pulseScale by infiniteTransition.animateFloat(
-        initialValue = 1.0f,
-        targetValue = 1.18f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 750, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "pulseScale"
-    )
-
     Surface(
         shape = RoundedCornerShape(24.dp),
         color = ShivamSurfaceCard,
@@ -286,37 +266,8 @@ private fun VoiceHeroCard(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                // COMPACT VOICE STATUS — language auto-detects, the mic button lives in the bottom capsule bar
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = when {
-                            isListening -> ShivamDangerCoral
-                            isProcessing -> ShivamAccentCyanDark
-                            else -> ShivamSuccessGreen
-                        },
-                        modifier = Modifier
-                            .size(13.dp)
-                            .scale(if (isListening) pulseScale else 1f)
-                            .testTag("voice_status_dot")
-                    ) {}
-
-                    Text(
-                        text = when (voiceStatus) {
-                            is VoiceUiStatus.Idle -> stringResource(R.string.voice_hint_idle)
-                            is VoiceUiStatus.Listening -> stringResource(R.string.voice_hint_listening)
-                            is VoiceUiStatus.Processing -> stringResource(R.string.voice_hint_processing)
-                        },
-                        style = MaterialTheme.typography.titleSmall,
-                        color = if (isListening) ShivamAccentCyan else ShivamSilverBright,
-                        textAlign = TextAlign.Center
-                    )
-                }
-
-                // Live transcript preview while listening or processing
+                // Live transcript preview while listening or processing (no extra hint text — the
+                // mic button itself shows Listening/Stop, staff asked for the hint row to go).
                 val liveText = when (voiceStatus) {
                     is VoiceUiStatus.Listening -> voiceStatus.partialText
                     is VoiceUiStatus.Processing -> voiceStatus.utterance
@@ -629,8 +580,7 @@ private fun VendorOrderSummaryCard(
 @Composable
 private fun EmptyVendorOrdersCard(
     hasQuery: Boolean,
-    onClearSearch: () -> Unit,
-    onTrySample: () -> Unit
+    onClearSearch: () -> Unit
 ) {
     Surface(
         shape = RoundedCornerShape(20.dp),
@@ -651,38 +601,20 @@ private fun EmptyVendorOrdersCard(
                 modifier = Modifier.size(44.dp)
             )
             Spacer(modifier = Modifier.height(10.dp))
+            // Just the status line — staff asked for every other text below it to go.
             Text(
-                text = if (hasQuery) "મળતા ઓર્ડર નથી" else "હજી કોઈ બાકી ઓર્ડર નથી",
+                text = if (hasQuery) "મળતા ઓર્ડર નથી" else "હમણાં કોઈ બાકી ઓર્ડર નથી",
                 style = MaterialTheme.typography.titleMedium,
                 color = ShivamSilverBright,
                 textAlign = TextAlign.Center
             )
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                text = if (hasQuery) {
-                    "બીજું વેન્ડર, કંપની અથવા પ્રોડક્ટ નામ લખી જુઓ."
-                } else {
-                    "ઉપર માઇક દબાવીને બોલો:\n\"Crazy Cat PIN number 1, 20 box. PIN number 2, 40 box.\""
-                },
-                style = MaterialTheme.typography.bodySmall,
-                color = ShivamSilverMuted,
-                textAlign = TextAlign.Center
-            )
-            Spacer(modifier = Modifier.height(14.dp))
             if (hasQuery) {
+                Spacer(modifier = Modifier.height(14.dp))
                 OutlinedButton(
                     onClick = onClearSearch,
                     border = BorderStroke(1.dp, ShivamAccentCyan)
                 ) {
                     Text("બધા વેન્ડર બતાવો", color = ShivamAccentCyan)
-                }
-            } else {
-                OutlinedButton(
-                    onClick = onTrySample,
-                    border = BorderStroke(1.dp, ShivamBorderSilver),
-                    modifier = Modifier.testTag("try_sample_voice_command_button")
-                ) {
-                    Text("ઉદાહરણ: Crazy Cat ઓર્ડર", color = ShivamAccentCyan)
                 }
             }
         }

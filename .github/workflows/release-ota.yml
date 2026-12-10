@@ -297,7 +297,7 @@ jobs:
             "versionCode": ${{ steps.ver.outputs.version_code }},
             "versionName": "${{ steps.ver.outputs.version_name }}",
             "apkUrl": "https://github.com/${{ github.repository }}/releases/latest/download/${APK_NAME}",
-            "releaseNotes": "Vendor pucho: naam likho ya bolo, back theek • Smart TTS har naam saaf bole • Gu/Hi/En samajhe aur jawab de • Staff ki bhasha yaad • AI hybrid + suggestions",
+            "releaseNotes": "Settings icon upar right • Sounds + Team activity settings me • Mic dobara dabao to turant band • Lamki baat poori sunta hai • Glass capsule + mic ripple animation • Clean screen",
             "sha256": "${SHA256}"
           }
           JSON

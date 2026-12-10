@@ -15,6 +15,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -47,17 +48,23 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Settings as SettingsGear
 import androidx.compose.material.icons.rounded.Stop
-import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.VolumeOff
+import androidx.compose.material.icons.rounded.KeyboardArrowRight as ChevronRight
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -75,8 +82,10 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -87,6 +96,8 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.credentials.CredentialManager
 import com.example.core.AppUpdateInfo
@@ -122,7 +133,6 @@ import com.example.ui.screens.VendorOrderDetailScreen
 import com.example.ui.screens.WorkspaceSetupScreen
 import com.example.ui.theme.ShivamAccentCyan
 import com.example.ui.theme.ShivamBackgroundBrush
-import com.example.ui.theme.ShivamBorderSilver
 import com.example.ui.theme.ShivamBorderSubtle
 import com.example.ui.theme.ShivamDangerCoral
 import com.example.ui.theme.ShivamMidnightMid
@@ -358,8 +368,16 @@ private fun AuthenticatedShivamApp(
         runCatching {
             if (uiState.voiceStatus is VoiceUiStatus.Listening) {
                 // Stop tap = finalize what was spoken: instant Processing feedback, then results.
+                // (If nothing was spoken yet the recognizer is cancelled instantly — no hang.)
                 viewModel.onManualStopRequested()
                 voiceManager.requestManualStop()
+                return
+            }
+            if (uiState.voiceStatus is VoiceUiStatus.Processing) {
+                // Tap while the app is still thinking = user changed their mind.
+                // Cancel cleanly and go idle — the very next tap starts fresh.
+                voiceManager.stopListening()
+                viewModel.cancelVoiceProcessing()
                 return
             }
             val granted = ContextCompat.checkSelfPermission(
@@ -459,6 +477,8 @@ private fun AuthenticatedShivamApp(
     // Local dialog states
     var showManualDialog by remember { mutableStateOf(false) }
     var showTeamDialog by remember { mutableStateOf(false) }
+    var showSettingsDialog by remember { mutableStateOf(false) }
+    var showActivityOverlay by remember { mutableStateOf(false) }
     var editingOrderItem by remember { mutableStateOf<PendingOrderItem?>(null) }
     var showAddMappingDialog by remember { mutableStateOf(false) }
     var editingMapping by remember { mutableStateOf<CompanyMapping?>(null) }
@@ -494,14 +514,7 @@ private fun AuthenticatedShivamApp(
                         shopName = activeWorkspace.name,
                         memberCount = activeWorkspace.memberUids.size,
                         joinCode = activeWorkspace.joinCode,
-                        logSelected = uiState.selectedTab == HomeTab.ACTIVITY,
-                        onLogClick = { viewModel.selectTab(HomeTab.ACTIVITY) },
-                        ttsEnabled = ttsEnabled,
-                        onToggleTts = {
-                            val next = !ttsEnabled
-                            ttsEnabled = next
-                            ttsManager.setEnabled(next)
-                        },
+                        onSettingsClick = { showSettingsDialog = true },
                         onTeamClick = { showTeamDialog = true }
                     )
                 }
@@ -715,6 +728,71 @@ private fun AuthenticatedShivamApp(
         )
     }
 
+    // 6. Settings dialog: Sounds (spoken replies) + Team activity + version info.
+    if (showSettingsDialog) {
+        ShivamSettingsDialog(
+            ttsEnabled = ttsEnabled,
+            onToggleTts = {
+                val next = !ttsEnabled
+                ttsEnabled = next
+                ttsManager.setEnabled(next)
+            },
+            onOpenActivity = {
+                showSettingsDialog = false
+                showActivityOverlay = true
+            },
+            onDismiss = { showSettingsDialog = false }
+        )
+    }
+
+    // 7. Team activity overlay (opens from Settings; closes with the X button OR system
+    // back — the old tab version had no visible way out and staff had to restart the app).
+    if (showActivityOverlay) {
+        androidx.activity.compose.BackHandler(enabled = true) { showActivityOverlay = false }
+        Dialog(
+            onDismissRequest = { showActivityOverlay = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                color = ShivamMidnightMid,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ShivamBackgroundBrush)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .statusBarsPadding()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(
+                            onClick = { showActivityOverlay = false },
+                            modifier = Modifier.testTag("close_activity_overlay_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close team activity",
+                                tint = ShivamSilverBright
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "ટીમ એક્ટિવિટી",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = ShivamSilverBright
+                        )
+                    }
+                    ActivityLogScreen(logs = bundle.activityLogs)
+                }
+            }
+        }
+    }
+
     val pendingUpdate = availableUpdate
     if (showUpdateDialog && pendingUpdate != null) {
         AlertDialog(
@@ -760,10 +838,7 @@ private fun ShivamTopHeader(
     shopName: String,
     memberCount: Int,
     joinCode: String,
-    logSelected: Boolean,
-    onLogClick: () -> Unit,
-    ttsEnabled: Boolean,
-    onToggleTts: () -> Unit,
+    onSettingsClick: () -> Unit,
     onTeamClick: () -> Unit
 ) {
     Surface(
@@ -817,40 +892,6 @@ private fun ShivamTopHeader(
 
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Surface(
-                    onClick = onToggleTts,
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (ttsEnabled) ShivamAccentCyan.copy(alpha = 0.18f) else ShivamSurfaceElevated,
-                    border = BorderStroke(1.dp, if (ttsEnabled) ShivamAccentCyan else ShivamBorderSubtle),
-                    modifier = Modifier.testTag("top_tts_toggle_button")
-                ) {
-                    Icon(
-                        imageVector = if (ttsEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
-                        contentDescription = "Toggle voice replies",
-                        tint = if (ttsEnabled) ShivamAccentCyan else ShivamSilverMuted,
-                        modifier = Modifier
-                            .padding(9.dp)
-                            .size(18.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Surface(
-                    onClick = onLogClick,
-                    shape = RoundedCornerShape(12.dp),
-                    color = if (logSelected) ShivamAccentCyan.copy(alpha = 0.18f) else ShivamSurfaceElevated,
-                    border = BorderStroke(1.dp, if (logSelected) ShivamAccentCyan else ShivamBorderSubtle),
-                    modifier = Modifier.testTag("top_log_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.History,
-                        contentDescription = stringResource(R.string.tab_activity),
-                        tint = if (logSelected) ShivamAccentCyan else ShivamSilverMuted,
-                        modifier = Modifier
-                            .padding(9.dp)
-                            .size(18.dp)
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Surface(
                     onClick = onTeamClick,
                     shape = RoundedCornerShape(12.dp),
                     color = ShivamSurfaceElevated,
@@ -874,6 +915,24 @@ private fun ShivamTopHeader(
                             color = ShivamSilverBright
                         )
                     }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                // Settings: sounds toggle + team activity live here now (one tidy gear icon).
+                Surface(
+                    onClick = onSettingsClick,
+                    shape = RoundedCornerShape(12.dp),
+                    color = ShivamSurfaceElevated,
+                    border = BorderStroke(1.dp, ShivamBorderSubtle),
+                    modifier = Modifier.testTag("top_settings_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.SettingsGear,
+                        contentDescription = "Settings",
+                        tint = ShivamSilverBright,
+                        modifier = Modifier
+                            .padding(9.dp)
+                            .size(18.dp)
+                    )
                 }
             }
         }
@@ -899,6 +958,17 @@ private fun ShivamVoiceBottomBar(
         label = "barPulseScale"
     )
 
+    // Flowing ripple rings behind the mic while listening ("kuch flow wala animation").
+    val ringProgress by rememberInfiniteTransition(label = "micRings").animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1700, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "ringProgress"
+    )
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
@@ -906,42 +976,72 @@ private fun ShivamVoiceBottomBar(
             .padding(horizontal = 18.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
-        // Transparent floating capsule
+        // Frosted-glass floating capsule (iPhone-style): translucent fill + light sheen
+        // + bright hairline border so it reads as glass over the dark background.
         Surface(
             shape = RoundedCornerShape(50),
-            color = ShivamMidnightMid.copy(alpha = 0.72f),
-            border = BorderStroke(1.dp, ShivamBorderSilver.copy(alpha = 0.30f)),
-            shadowElevation = 10.dp,
+            color = ShivamMidnightMid.copy(alpha = 0.55f),
+            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.22f)),
+            shadowElevation = 12.dp,
             modifier = Modifier
                 .fillMaxWidth()
                 .height(66.dp)
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxSize()
-            ) {
-                CapsuleNavItem(
-                    icon = Icons.Rounded.Inventory2,
-                    label = stringResource(R.string.tab_orders),
-                    selected = selectedTab == HomeTab.ORDERS,
-                    onClick = onOrdersClick,
-                    modifier = Modifier.weight(1f)
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Glass sheen: light band across the top edge, subtle glow at the bottom.
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            Brush.verticalGradient(
+                                0f to Color.White.copy(alpha = 0.10f),
+                                0.45f to Color.Transparent,
+                                1f to Color.White.copy(alpha = 0.05f)
+                            )
+                        )
                 )
-                Spacer(modifier = Modifier.width(72.dp))
-                CapsuleNavItem(
-                    icon = Icons.Rounded.Link,
-                    label = stringResource(R.string.tab_mappings),
-                    selected = selectedTab == HomeTab.MAPPINGS,
-                    onClick = onBrandsClick,
-                    modifier = Modifier.weight(1f)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxSize()
+                ) {
+                    CapsuleNavItem(
+                        icon = Icons.Rounded.Inventory2,
+                        label = stringResource(R.string.tab_orders),
+                        selected = selectedTab == HomeTab.ORDERS,
+                        onClick = onOrdersClick,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Spacer(modifier = Modifier.width(72.dp))
+                    CapsuleNavItem(
+                        icon = Icons.Rounded.Link,
+                        label = stringResource(R.string.tab_mappings),
+                        selected = selectedTab == HomeTab.MAPPINGS,
+                        onClick = onBrandsClick,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
+
+        // Flowing ripple rings (only while listening) behind the mic button.
+        if (isListening) {
+            listOf(0f, 0.5f).forEach { phase ->
+                val t = (ringProgress + phase) % 1f
+                Box(
+                    modifier = Modifier
+                        .size(62.dp)
+                        .scale(1f + t * 1.15f)
+                        .alpha((1f - t) * 0.45f)
+                        .clip(CircleShape)
+                        .background(ShivamAccentCyan.copy(alpha = 0.5f))
                 )
             }
         }
 
-        // Center mic button (iPhone-style, floats above the capsule)
+        // Center mic button (iPhone-style, floats above the glass capsule)
         Surface(
             onClick = onMicClick,
-            enabled = !isProcessing,
+            enabled = true, // always tappable: second tap stops, tap during processing cancels
             shape = CircleShape,
             color = when {
                 isListening -> ShivamDangerCoral
@@ -1013,4 +1113,124 @@ private fun CapsuleNavItem(
             )
         }
     }
+}
+
+@Composable
+private fun ShivamSettingsDialog(
+    ttsEnabled: Boolean,
+    onToggleTts: () -> Unit,
+    onOpenActivity: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = ShivamSurfaceCard,
+        titleContentColor = ShivamSilverBright,
+        textContentColor = ShivamSilverMid,
+        title = { Text("સેટિંગ્સ") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                // SOUNDS — spoken replies after every order.
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ShivamSurfaceElevated,
+                    border = BorderStroke(1.dp, ShivamBorderSubtle),
+                    modifier = Modifier.testTag("settings_sounds_row")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = if (ttsEnabled) Icons.Rounded.VolumeUp else Icons.Rounded.VolumeOff,
+                            contentDescription = null,
+                            tint = if (ttsEnabled) ShivamAccentCyan else ShivamSilverMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "અવાજ (Sounds)",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ShivamSilverBright
+                            )
+                            Text(
+                                text = "ઓર્ડર પછી જવાબ બોલે",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ShivamSilverMuted
+                            )
+                        }
+                        Switch(
+                            checked = ttsEnabled,
+                            onCheckedChange = { onToggleTts() },
+                            colors = SwitchDefaults.colors(
+                                checkedTrackColor = ShivamAccentCyan,
+                                checkedThumbColor = ShivamOnAccent
+                            ),
+                            modifier = Modifier.testTag("settings_sounds_switch")
+                        )
+                    }
+                }
+
+                // TEAM ACTIVITY — moved here from the header icon that never closed.
+                Surface(
+                    onClick = onOpenActivity,
+                    shape = RoundedCornerShape(14.dp),
+                    color = ShivamSurfaceElevated,
+                    border = BorderStroke(1.dp, ShivamBorderSubtle),
+                    modifier = Modifier.testTag("settings_team_activity_row")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.History,
+                            contentDescription = null,
+                            tint = ShivamAccentCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ટીમ એક્ટિવિટી",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ShivamSilverBright
+                            )
+                            Text(
+                                text = "કોણે કયો ઓર્ડર આપ્યો",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ShivamSilverMuted
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = ShivamSilverMuted,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
+                Text(
+                    text = "SHIVAM YADI v${BuildConfig.VERSION_NAME}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ShivamSilverMuted,
+                    modifier = Modifier.align(Alignment.CenterHorizontally)
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                colors = ButtonDefaults.buttonColors(containerColor = ShivamAccentCyan, contentColor = ShivamOnAccent)
+            ) {
+                Text("બંધ કરો")
+            }
+        }
+    )
 }

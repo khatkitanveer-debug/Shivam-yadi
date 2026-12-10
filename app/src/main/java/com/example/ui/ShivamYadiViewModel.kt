@@ -484,6 +484,16 @@ class ShivamYadiViewModel(
         }
     }
 
+    /**
+     * Mic tapped while the previous command is still being worked on — the user changed
+     * their mind ("galati se dab gaya"). Cancel everything cleanly and go back to Idle
+     * with NO error popup, so the next tap can start fresh immediately.
+     */
+    fun cancelVoiceProcessing() {
+        clearCommandInFlight()
+        _uiState.update { it.copy(voiceStatus = VoiceUiStatus.Idle) }
+    }
+
     fun consumeTtsSpeak() {
         _uiState.update { it.copy(ttsSpeak = null) }
     }
@@ -610,12 +620,15 @@ class ShivamYadiViewModel(
                     VoiceIntent.ADD_ORDER -> {
                         if (parsed.items.isEmpty()) {
                             clearCommandInFlight()
+                            val note = parsed.assistantNote.ifBlank {
+                                SpeechText.couldNotParseReply(_uiState.value.replyLanguage)
+                            }
                             _uiState.update {
                                 it.copy(
                                     voiceStatus = VoiceUiStatus.Idle,
-                                    errorMessage = parsed.assistantNote.ifBlank {
-                                        "Could not find product and quantity. Try: 'Crazy Cat PIN No. 1, 20 Box'"
-                                    }
+                                    errorMessage = note,
+                                    // Ask out loud like an assistant, then listen again.
+                                    ttsSpeak = note
                                 )
                             }
                             return@launch
@@ -676,12 +689,15 @@ class ShivamYadiViewModel(
                             routeParsedOrderLines(workspace, lines)
                         } else {
                             clearCommandInFlight()
+                            val note = parsed.assistantNote.ifBlank {
+                                SpeechText.couldNotParseReply(_uiState.value.replyLanguage)
+                            }
                             _uiState.update {
                                 it.copy(
                                     voiceStatus = VoiceUiStatus.Idle,
-                                    errorMessage = parsed.assistantNote.ifBlank {
-                                        SpeechText.couldNotParseReply(_uiState.value.replyLanguage)
-                                    }
+                                    errorMessage = note,
+                                    // Speak the question so staff hears the app asking again.
+                                    ttsSpeak = note
                                 )
                             }
                         }
