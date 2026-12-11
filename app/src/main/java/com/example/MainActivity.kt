@@ -664,6 +664,56 @@ private fun AuthenticatedShivamApp(
                 }
             }
         }
+
+        // 8. Camera scan layer (bottom-right capsule button): capture -> AI product scan
+        // -> vendor auto-link / vendor-ask. Closes with the X button or system back.
+        // Rendered as the LAST child of the root Box (on top of the Scaffold) instead of
+        // a Compose Dialog: the activity window is already edge-to-edge, so status/nav
+        // bar padding applies exactly once and the circular capture button can NEVER be
+        // clipped below the screen edge (the dialog-window sizing bug on some devices).
+        if (showCameraScan) {
+            CameraScanOverlay(
+                scanStatus = uiState.scanStatus,
+                productMemories = bundle.productMemories,
+                knownVendors = knownVendors,
+                isSubmitting = uiState.isSubmitting,
+                isListening = uiState.voiceStatus is VoiceUiStatus.Listening,
+                onCaptured = { bytes -> viewModel.onScanCaptured(bytes) },
+                onSpeakVendorAnswer = {
+                    runCatching {
+                        ttsManager.stop() // never let TTS bleed into the mic
+                        val granted = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.RECORD_AUDIO
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (granted) {
+                            val locale = resolveVoiceLocale()
+                            lastVoiceLocale = locale
+                            voiceManager.startListening(locale)
+                        } else {
+                            micPermissionRequested = true
+                            recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    }.onFailure { t ->
+                        android.util.Log.e("Mic", "scan vendor answer mic failed", t)
+                        viewModel.onVoiceError("માઇક શરૂ થઈ નથી. વેન્ડરનું નામ લખો.")
+                    }
+                },
+                onTextTyped = {
+                    // Staff switched to the keyboard while the scan asks for a vendor.
+                    if (uiState.voiceStatus is VoiceUiStatus.Listening) {
+                        voiceManager.stopListening()
+                    }
+                },
+                onConfirmVendor = { vendor, product -> viewModel.confirmScanVendor(vendor, product) },
+                onRetake = { viewModel.resetScanToReady() },
+                onClose = {
+                    voiceManager.stopListening()
+                    viewModel.closeScanOverlay()
+                    showCameraScan = false
+                }
+            )
+        }
     }
 
     // --- MODALS & DIALOGS ---
@@ -852,52 +902,6 @@ private fun AuthenticatedShivamApp(
                 }
             }
         }
-    }
-
-    // 8. Camera scan overlay (bottom-right capsule button): capture -> AI product scan
-    // -> vendor auto-link / vendor-ask. Closes with the X button or system back.
-    if (showCameraScan) {
-        CameraScanOverlay(
-            scanStatus = uiState.scanStatus,
-            productMemories = bundle.productMemories,
-            knownVendors = knownVendors,
-            isSubmitting = uiState.isSubmitting,
-            isListening = uiState.voiceStatus is VoiceUiStatus.Listening,
-            onCaptured = { bytes -> viewModel.onScanCaptured(bytes) },
-            onSpeakVendorAnswer = {
-                runCatching {
-                    ttsManager.stop() // never let TTS bleed into the mic
-                    val granted = ContextCompat.checkSelfPermission(
-                        context,
-                        Manifest.permission.RECORD_AUDIO
-                    ) == PackageManager.PERMISSION_GRANTED
-                    if (granted) {
-                        val locale = resolveVoiceLocale()
-                        lastVoiceLocale = locale
-                        voiceManager.startListening(locale)
-                    } else {
-                        micPermissionRequested = true
-                        recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
-                    }
-                }.onFailure { t ->
-                    android.util.Log.e("Mic", "scan vendor answer mic failed", t)
-                    viewModel.onVoiceError("માઇક શરૂ થઈ નથી. વેન્ડરનું નામ લખો.")
-                }
-            },
-            onTextTyped = {
-                // Staff switched to the keyboard while the scan asks for a vendor.
-                if (uiState.voiceStatus is VoiceUiStatus.Listening) {
-                    voiceManager.stopListening()
-                }
-            },
-            onConfirmVendor = { vendor, product -> viewModel.confirmScanVendor(vendor, product) },
-            onRetake = { viewModel.resetScanToReady() },
-            onClose = {
-                voiceManager.stopListening()
-                viewModel.closeScanOverlay()
-                showCameraScan = false
-            }
-        )
     }
 
     val pendingUpdate = availableUpdate

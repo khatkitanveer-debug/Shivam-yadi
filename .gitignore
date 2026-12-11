@@ -23,3 +23,4 @@ app/google-services.json
 
 # OTA signing keystore (never commit)
 ota-upload-keystore.jks
+*.jks

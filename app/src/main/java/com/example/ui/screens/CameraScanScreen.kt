@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -76,8 +77,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.data.ProductMemory
@@ -97,10 +96,15 @@ import com.example.ui.theme.ShivamWarningAmber
 import java.util.concurrent.Executors
 
 /**
- * Full-screen camera scan overlay (opened from the bottom capsule Camera button).
+ * Full-screen camera scan layer (opened from the bottom capsule Camera button).
  * Glass iPhone-style controls over a live CameraX preview. Capture -> KB-size compress ->
  * AI guard (wall/person rejection) + product identification -> vendor auto-link or
  * vendor-ask -> product memory saved with the compressed photo.
+ *
+ * This is a PLAIN full-screen Box (NOT a Compose Dialog): dialog windows size/inset
+ * content unpredictably on some OEM builds, which clipped the circular capture button
+ * below the screen edge. Rendered as the last child of the activity's edge-to-edge root
+ * Box, the system bars apply exactly once and the button can never be cut off.
  */
 @Composable
 fun CameraScanOverlay(
@@ -123,15 +127,11 @@ fun CameraScanOverlay(
     var cameraError by remember { mutableStateOf<String?>(null) }
     val captureExecutor = remember { Executors.newSingleThreadExecutor() }
 
-    Dialog(
-        onDismissRequest = onClose,
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
     ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black)
-        ) {
             // Live camera preview (kept bound while the overlay is open so a retake is instant)
             CameraScanPreview(
                 onReady = { imageCapture = it },
@@ -157,6 +157,9 @@ fun CameraScanOverlay(
                     .fillMaxSize()
                     .statusBarsPadding()
                     .navigationBarsPadding()
+                    // With the vendor-ask form open the keyboard must never cover the
+                    // Save/Cancel buttons — the whole column lifts above the IME.
+                    .imePadding()
             ) {
                 // ---- TOP GLASS BAR ----
                 Row(
@@ -338,6 +341,10 @@ fun CameraScanOverlay(
                                         onCaptured = onCaptured,
                                         onFailed = { cameraError = "ફોટો ખેંચાયો નથી. ફરી પ્રયાસ કરો." }
                                     )
+                                } else {
+                                    // Camera still binding (or bind failed silently): a tap
+                                    // must NEVER be a silent no-op — tell staff and rebind.
+                                    cameraError = "કૅમેરા તૈયાર નથી. થોડી વાર રાહ જોઈને ફરી ટૅપ કરો."
                                 }
                             },
                             shape = CircleShape,
@@ -363,7 +370,6 @@ fun CameraScanOverlay(
                 }
             }
         }
-    }
 }
 
 /** Fires a still capture and forwards the raw JPEG bytes (compression happens in the ViewModel). */
@@ -587,6 +593,15 @@ private fun ScanVendorAskCard(
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
                     color = ShivamWarningAmber
                 )
+                if (status.aiErrorHint.isNotBlank()) {
+                    // The REAL reason the AI scan failed (quota / network / app-check).
+                    // Silent failures are forbidden — staff must see why.
+                    Text(
+                        text = "કારણ: " + status.aiErrorHint,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ShivamSilverMid
+                    )
+                }
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ScanThumbnail(status.imageBase64)

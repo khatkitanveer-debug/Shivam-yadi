@@ -23,10 +23,11 @@ import org.json.JSONObject
 private const val AI_TAG = "VoiceCommandAiService"
 // FAST HYBRID: the AI is a helper, never a roadblock. Staff spoken commands must get a
 // reply in a couple of seconds in EVERY case, so the AI gets a tight deadline and the
-// local/heuristic path answers instantly whenever AI misses it.
-private const val PRIMARY_TIMEOUT_MS = 4_000L
-private const val FALLBACK_TIMEOUT_MS = 5_000L
-private const val VENDOR_RESOLVE_TIMEOUT_MS = 5_000L
+// local/heuristic path answers instantly whenever AI misses it. Primary 2.5s + fallback
+// 3s keeps the worst-case AI wait ~5.5s (inside the ViewModel's 10s total command budget).
+private const val PRIMARY_TIMEOUT_MS = 2_500L
+private const val FALLBACK_TIMEOUT_MS = 3_000L
+private const val VENDOR_RESOLVE_TIMEOUT_MS = 3_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")

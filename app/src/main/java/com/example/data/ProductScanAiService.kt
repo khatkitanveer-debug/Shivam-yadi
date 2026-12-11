@@ -67,11 +67,15 @@ class ProductScanAiService {
     )
 
     private val model: GenerativeModel by lazy {
-        buildScanModel("gemini-2.5-flash")
+        // PRIMARY = gemini-2.5-flash-lite: ~10x the free-tier quota of flash and plenty
+        // accurate for photo classification. Vision calls are quota-heavy, so the old
+        // flash-first ordering burned the free quota within days and every scan then
+        // fell back to manual entry ("scanner nahi chalra"). Flash remains as fallback.
+        buildScanModel("gemini-2.5-flash-lite")
     }
 
-    private val liteModel: GenerativeModel by lazy {
-        buildScanModel("gemini-2.5-flash-lite")
+    private val fallbackModel: GenerativeModel by lazy {
+        buildScanModel("gemini-2.5-flash")
     }
 
     private fun buildScanModel(modelName: String): GenerativeModel {
@@ -91,13 +95,19 @@ class ProductScanAiService {
 
                     1. NON-PRODUCT GUARD (very important):
                        - If the photo is primarily a WALL, plain surface, ceiling, floor, door,
-                         empty table or any background without a clear physical item ->
-                         isProduct = false, rejection = "WALL".
-                       - If the photo primarily shows a PERSON, face, hand filling most of the
-                         frame or body -> isProduct = false, rejection = "PERSON".
+                         bedsheet, blanket, empty table or any background without a clear
+                         physical item -> isProduct = false, rejection = "WALL".
+                       - If the photo primarily shows a PERSON, face, or body -> isProduct =
+                         false, rejection = "PERSON".
+                       - If the photo shows a bare HAND, ARM, FINGERS or SKIN with NO actual
+                         merchandise item visible -> isProduct = false, rejection = "PERSON".
+                         A hand HOLDING or pointing at a real product IS acceptable (the
+                         product is the subject), but skin-only close-ups are NOT.
                        - Too blurry or too dark to identify anything -> rejection "BLURRY"/"DARK".
                        - Any other non-product (screenshot, document, car, food...) ->
                          rejection "NOT_PRODUCT".
+                       When in doubt about whether a real merchandise item is the main
+                       subject, answer isProduct = false. Never guess a product into existence.
 
                     2. PRODUCT IDENTIFICATION when isProduct = true:
                        - productType: the wholesale category, e.g. "Finger Rings", "Rubber"
@@ -117,7 +127,7 @@ class ProductScanAiService {
 
     /**
      * Runs the vision scan on a compressed (KB-size) JPEG. Primary model first with a
-     * tight deadline; a lighter model gets one retry for transient hiccups (quota rush,
+     * tight deadline; the second model gets one retry for transient hiccups (quota rush,
      * overload, weak network). Throws only after BOTH attempts fail — the ViewModel
      * then switches to the manual product-name fallback so the flow never dead-ends.
      */
@@ -128,11 +138,12 @@ class ProductScanAiService {
             inlineData(imageBytes, "image/jpeg")
             text(
                 "Inspect this photo for a wholesale shop. Apply the non-product guard first " +
-                    "(wall / person / blurry / dark / other), then identify the product type, " +
-                    "any readable brand on the packaging, and a clean product name."
+                    "(wall / bedsheet / person / bare hand or arm / blurry / dark / other), then " +
+                    "identify the product type, any readable brand on the packaging, and a clean " +
+                    "product name. If no real merchandise item is the main subject, reject the photo."
             )
         }
-        // Attempt 1: primary vision model.
+        // Attempt 1: primary lite vision model (generous free quota).
         try {
             return withTimeout(SCAN_PRIMARY_TIMEOUT_MS) {
                 val response = model.generateContent(request)
@@ -141,11 +152,11 @@ class ProductScanAiService {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(SCAN_TAG, "primary scan model failed; trying lite fallback", e)
+            Log.w(SCAN_TAG, "primary scan model failed; trying flash fallback", e)
         }
-        // Attempt 2: lite model (fast, generous free quota).
+        // Attempt 2: flash model (higher quality, one more short attempt).
         return withTimeout(SCAN_FALLBACK_TIMEOUT_MS) {
-            val response = liteModel.generateContent(request)
+            val response = fallbackModel.generateContent(request)
             finishScan(response.text)
         }
     }

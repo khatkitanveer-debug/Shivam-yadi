@@ -59,10 +59,12 @@ private const val DUPLICATE_WINDOW_MS = 8000L
 // the whole voice pipeline felt dead. Every repository call below is therefore time-
 // bounded, and the whole command coroutine carries a hard deadline. After the deadline
 // the app ALWAYS answers out loud and returns to Idle, in every situation.
-private const val REPO_TIMEOUT_MS = 9_000L
-private const val SCAN_PERSIST_TIMEOUT_MS = 12_000L
-private const val VOICE_COMMAND_TOTAL_MS = 20_000L
-private const val SCAN_FLOW_TOTAL_MS = 30_000L
+// Budgets are sized so the user's loader NEVER spins past ~10 seconds end-to-end:
+// AI worst case ~5.5s (2.5s + 3s) + one bounded write ~7s = inside the 10s total.
+private const val REPO_TIMEOUT_MS = 7_000L
+private const val SCAN_PERSIST_TIMEOUT_MS = 10_000L
+private const val VOICE_COMMAND_TOTAL_MS = 10_000L
+private const val SCAN_FLOW_TOTAL_MS = 16_000L
 
 enum class HomeTab {
     ORDERS,
@@ -97,7 +99,9 @@ sealed interface ScanUiStatus {
         val productName: String,
         val productType: String,
         /** True when the AI scan failed — staff types the product name + vendor by hand. */
-        val aiFailed: Boolean = false
+        val aiFailed: Boolean = false,
+        /** The REAL reason the AI scan failed (quota / network / slow) — never hidden from staff. */
+        val aiErrorHint: String = ""
     ) : ScanUiStatus
     data class Saved(
         val imageBase64: String,
@@ -108,6 +112,30 @@ sealed interface ScanUiStatus {
         val isNewVendor: Boolean
     ) : ScanUiStatus
     data class Error(val message: String) : ScanUiStatus
+}
+
+/**
+ * Translates an AI-scan failure into one short human line shown on the scan card.
+ * Silent failures are forbidden — staff must SEE why the scan fell back to manual entry
+ * (quota / network / app-check / server) instead of a dead "સ્કેન થઈ નથી" with no clue.
+ */
+object ScanUiErrorReason {
+    fun shortReason(e: Throwable): String {
+        val raw = generateSequence(e as Throwable?) { it.cause }
+            .take(4)
+            .mapNotNull { it?.message }
+            .joinToString(" ")
+            .lowercase()
+        return when {
+            "app check" in raw || "appcheck" in raw -> "App Check blocked (Firebase)"
+            "quota" in raw || "429" in raw || "resource exhausted" in raw -> "AI quota પૂરો થયો (થોડી વારમાં ફરી પ્રયાસ કરો)"
+            "timeout" in raw || "timed out" in raw || "deadline" in raw -> "AI ધીમો હતો (નેટવર્ક)"
+            "unavailable" in raw || "503" in raw || "overloaded" in raw -> "AI busy છે, ફરી પ્રયાસ કરો"
+            "401" in raw || "403" in raw || "permission" in raw -> "AI access blocked (permission)"
+            "network" in raw || "unable to resolve" in raw || "econn" in raw || "offline" in raw -> "નેટવર્ક નથી"
+            else -> "AI ઉપલબ્ધ નથી — મેન્યુઅલ સેવ કરો"
+        }
+    }
 }
 
 data class ShivamUiState(
@@ -405,27 +433,6 @@ class ShivamYadiViewModel(
         }
     }
 
-    private fun parseCommandLocalFirst(
-        utterance: String,
-        knownCompanies: List<String>,
-        knownVendors: List<String>
-    ): VoiceCommandParseResult {
-        val local = LocalVoiceCommandParser.parse(utterance, knownCompanies, knownVendors)
-        if (local.intent != VoiceIntent.UNKNOWN) {
-            return VoiceCommandParseResult(local, CommandParseSource.Local)
-        }
-        // Optional cloud fallback (kept behind local-first). If unavailable, local UNKNOWN is returned.
-        return try {
-            // Keep fallback behavior but never make cloud mandatory for the core path.
-            // This is a blocking call inside coroutine context from caller.
-            // NOTE: caller catches exceptions and degrades gracefully.
-            // We avoid calling AI when it is clearly not needed.
-            VoiceCommandParseResult(local, CommandParseSource.Local)
-        } catch (_: Exception) {
-            VoiceCommandParseResult(local, CommandParseSource.Local)
-        }
-    }
-
     private suspend fun parseCommandLocalFirstAsync(
         utterance: String,
         knownCompanies: List<String>,
@@ -683,7 +690,20 @@ class ShivamYadiViewModel(
     fun processVoiceOrTextCommand(rawUtterance: String) {
         val utterance = rawUtterance.trim()
         if (utterance.isBlank()) return
-        val workspace = workspaceBundle.value.activeWorkspace ?: return
+        // NEVER drop a spoken command silently — if the workspace has not loaded yet,
+        // tell the staff member instead of swallowing the words ("voice command nahi
+        // le raha" — the mic heard them, the app just refused to answer).
+        val workspace = workspaceBundle.value.activeWorkspace
+        if (workspace == null) {
+            _uiState.update {
+                it.copy(
+                    voiceStatus = VoiceUiStatus.Idle,
+                    errorMessage = "શોપ લોડ થઈ નથી. પળવાર રાખીને ફરી બોલો કે લખો.",
+                    ttsSpeak = "શોપ લોડ થઈ નથી. ફરી પ્રયાસ કરો."
+                )
+            }
+            return
+        }
 
         // Reply in the language the user just spoke (Gujarati / Hindi / Hinglish).
         val replyLang = SpeechText.detectLanguage(utterance)
@@ -1186,7 +1206,8 @@ class ShivamYadiViewModel(
                         null
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        Log.w(VM_TAG, "vendor AI resolve unavailable — using spoken name", e)
                         null
                     }
                 } else null
@@ -1251,7 +1272,19 @@ class ShivamYadiViewModel(
      *  - ask staff for the vendor (typed or spoken) and register a NEW vendor + mapping.
      */
     fun onScanCaptured(jpegBytes: ByteArray) {
-        val workspace = workspaceBundle.value.activeWorkspace ?: return
+        // A captured photo must NEVER be silently dropped — without a workspace the scan
+        // overlay would just sit there dead with no error ("scanner nahi chalra, koi
+        // error aa raha hai"). Staff get a clear message instead.
+        val workspace = workspaceBundle.value.activeWorkspace
+        if (workspace == null) {
+            _uiState.update {
+                it.copy(
+                    scanStatus = ScanUiStatus.Error("શોપ લોડ થઈ નથી — સ્કેન સાચવવા શોપ જરૂરી છે. પહેલા શોપ ખોલો."),
+                    ttsSpeak = "શોપ લોડ થઈ નથી. પહેલા શોપ ખોલો."
+                )
+            }
+            return
+        }
         if (_uiState.value.scanStatus is ScanUiStatus.Scanning) return
 
         viewModelScope.launch {
@@ -1302,7 +1335,8 @@ class ShivamYadiViewModel(
 
         // 2. AI vision inspection (bounded timeouts + lite-model retry inside the service).
         //    If the AI is unreachable or slow, the scan does NOT dead-end: staff names the
-        //    product by hand and the photo + vendor are still saved (manual fallback).
+        //    product by hand and the photo + vendor are still saved (manual fallback) —
+        //    WITH the real failure reason shown so "koi error aa raha hai" never happens.
         //    NOTE: TimeoutCancellationException extends CancellationException — it must be
         //    caught FIRST or the timeout would silently cancel this coroutine and leave
         //    the "Scanning" spinner spinning forever.
@@ -1310,13 +1344,13 @@ class ShivamYadiViewModel(
             productScanService.scanProductImage(compressed.base64)
         } catch (e: TimeoutCancellationException) {
             Log.w(VM_TAG, "product scan timed out — manual entry fallback", e)
-            enterManualScanFallback(compressed.base64)
+            enterManualScanFallback(compressed.base64, "AI ધીમો હતો (નેટવર્ક)")
             return
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(VM_TAG, "product scan unavailable — manual entry fallback", e)
-            enterManualScanFallback(compressed.base64)
+            enterManualScanFallback(compressed.base64, ScanUiErrorReason.shortReason(e))
             return
         }
 
@@ -1326,6 +1360,20 @@ class ShivamYadiViewModel(
             _uiState.update {
                 it.copy(
                     scanStatus = ScanUiStatus.Rejected(scan.rejection, msg),
+                    ttsSpeak = msg
+                )
+            }
+            return
+        }
+
+        // 3b. Client-side second line of defence: the model itself was unsure (LOW) AND
+        //     could not even name a product type — treat it like a bad/unusable photo so
+        //     bare hands / bedsheets / cluttered frames never slip through as "products".
+        if (scan.confidence == "LOW" && scan.productType.isBlank() && scan.brandName.isBlank()) {
+            val msg = SpeechText.scanRejectedReply(_uiState.value.replyLanguage, "NOT_PRODUCT")
+            _uiState.update {
+                it.copy(
+                    scanStatus = ScanUiStatus.Rejected("NOT_PRODUCT", msg),
                     ttsSpeak = msg
                 )
             }
@@ -1389,9 +1437,10 @@ class ShivamYadiViewModel(
     /**
      * AI scan is unavailable (offline / quota / slow) — the scan flow must STILL complete.
      * Staff types the product name + vendor manually; the compressed photo is saved with
-     * them, exactly like a normal scan result. Nothing is lost.
+     * them, exactly like a normal scan result. Nothing is lost. The REAL failure reason
+     * ([hint]) is shown on the card and spoken — silent failures are forbidden.
      */
-    private fun enterManualScanFallback(imageBase64: String) {
+    private fun enterManualScanFallback(imageBase64: String, hint: String) {
         _uiState.update {
             it.copy(
                 scanStatus = ScanUiStatus.AskVendor(
@@ -1399,7 +1448,8 @@ class ShivamYadiViewModel(
                     brandName = "",
                     productName = "",
                     productType = "પ્રોડક્ટ",
-                    aiFailed = true
+                    aiFailed = true,
+                    aiErrorHint = hint
                 ),
                 ttsSpeak = SpeechText.scanManualFallbackReply(_uiState.value.replyLanguage)
             )
@@ -1521,7 +1571,8 @@ class ShivamYadiViewModel(
                         null
                     } catch (e: CancellationException) {
                         throw e
-                    } catch (_: Exception) {
+                    } catch (e: Exception) {
+                        Log.w(VM_TAG, "scan vendor AI resolve unavailable — using spoken name", e)
                         null
                     }
                 } else null
