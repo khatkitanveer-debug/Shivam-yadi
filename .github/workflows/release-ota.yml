@@ -292,12 +292,23 @@ jobs:
           APK_NAME="shivam-yadi-${{ steps.ver.outputs.version_name }}.apk"
           cp "$APK_PATH" "$APK_NAME"
           SHA256=$(sha256sum "$APK_NAME" | awk '{print $1}')
+          # Release notes come straight from the git tag annotation, so they are always
+          # accurate for the shipped version (no more stale template text).
+          TAG_MESSAGE=$(git tag -l --format='%(contents:subject)' "${{ steps.ver.outputs.tag }}" || true)
+          NOTES="${TAG_MESSAGE#v${{ steps.ver.outputs.version_name }}: }"
+          if [ -z "$NOTES" ] || [ "$NOTES" = "$TAG_MESSAGE" ]; then
+            NOTES="$TAG_MESSAGE"
+          fi
+          NOTES=$(printf '%s' "$NOTES" | tr -d '"')
+          if [ -z "$NOTES" ]; then
+            NOTES="Performance and stability improvements."
+          fi
           cat > update.json <<JSON
           {
             "versionCode": ${{ steps.ver.outputs.version_code }},
             "versionName": "${{ steps.ver.outputs.version_name }}",
             "apkUrl": "https://github.com/${{ github.repository }}/releases/latest/download/${APK_NAME}",
-            "releaseNotes": "Settings icon upar right • Sounds + Team activity settings me • Mic dobara dabao to turant band • Lamki baat poori sunta hai • Glass capsule + mic ripple animation • Clean screen",
+            "releaseNotes": "${NOTES}",
             "sha256": "${SHA256}"
           }
           JSON
