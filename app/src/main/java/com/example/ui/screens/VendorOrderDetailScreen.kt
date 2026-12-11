@@ -2,6 +2,9 @@ package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,6 +20,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -44,14 +48,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.core.TextNormalizer
+import android.util.Base64
+import android.graphics.BitmapFactory
 import com.example.data.CompanyOrderGroup
 import com.example.data.PendingOrderItem
+import com.example.data.ProductMemory
 import com.example.data.VendorOrderSummary
 import com.example.ui.theme.ShivamAccentCyan
 import com.example.ui.theme.ShivamBorderSilver
@@ -67,6 +76,7 @@ import com.example.ui.theme.ShivamSurfaceElevated
 @Composable
 fun VendorOrderDetailScreen(
     summary: VendorOrderSummary,
+    productMemories: List<ProductMemory> = emptyList(),
     highlightedCompanyKey: String?,
     isSubmitting: Boolean,
     onBack: () -> Unit,
@@ -137,6 +147,12 @@ fun VendorOrderDetailScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // Saved product photos for THIS vendor (from camera scans), shown first.
+            if (productMemories.isNotEmpty()) {
+                item(key = "vendor_product_memories") {
+                    VendorProductMemoriesRow(productMemories)
+                }
+            }
             items(summary.companyGroups, key = { it.companyKey }) { group ->
                 CompanyOrderGroupCard(
                     group = group,
@@ -390,6 +406,91 @@ private fun SmallActionPill(
                 tint = if (enabled) tint else tint.copy(alpha = 0.35f),
                 modifier = Modifier.size(18.dp)
             )
+        }
+    }
+}
+
+/**
+ * Saved product photos for this vendor (camera scan records): KB-size compressed photo +
+ * AI product type. Linked to the vendor record so staff can see what was registered.
+ */
+@Composable
+private fun VendorProductMemoriesRow(memories: List<ProductMemory>) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = ShivamSurfaceCard,
+        border = BorderStroke(1.dp, ShivamBorderSubtle),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp)) {
+            Text(
+                text = "સ્કેન કરેલા પ્રોડક્ટ ફોટા",
+                style = MaterialTheme.typography.labelLarge,
+                color = ShivamSilverMid
+            )
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                memories.take(10).forEach { memory ->
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = ShivamSurfaceElevated,
+                        border = BorderStroke(1.dp, ShivamBorderSubtle)
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(6.dp)
+                        ) {
+                            val bitmap = remember(memory.id) {
+                                runCatching {
+                                    val bytes = Base64.decode(memory.imageBase64, Base64.NO_WRAP)
+                                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                                }.getOrNull()
+                            }
+                            if (bitmap != null) {
+                                Image(
+                                    bitmap = bitmap.asImageBitmap(),
+                                    contentDescription = memory.productType,
+                                    modifier = Modifier
+                                        .size(width = 88.dp, height = 62.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(width = 88.dp, height = 62.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(ShivamSurfaceCard),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = memory.productType.take(12),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = ShivamSilverMuted
+                                    )
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = memory.productType.take(16),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ShivamSilverBright,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = memory.companyName.take(16),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ShivamAccentCyan,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }

@@ -177,6 +177,24 @@ class ShivamOrderRepository(
         )
     }
 
+    fun observeProductMemory(workspaceId: String, userId: String): Flow<List<ProductMemory>> = flow {
+        val uid = requireUserId()
+        check(uid == userId) { "Mismatched user session." }
+        val path = "workspaces/$workspaceId/product_memory"
+        emitAll(
+            db.collection("workspaces").document(workspaceId)
+                .collection("product_memory")
+                .whereArrayContains("memberUids", uid)
+                .snapshots()
+                .map { snap ->
+                    snap.toObjects(ProductMemory::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+                        .sortedByDescending { it.updatedAt?.seconds ?: (it.createdAt?.seconds ?: 0L) }
+                        .take(60)
+                }
+                .retryFirestoreSnapshot(OperationType.LIST, path) { auth.currentUser?.uid?.takeIf { it == uid } }
+        )
+    }
+
     suspend fun ensureUserProfile(displayName: String): Result<Unit> {
         val uid = auth.currentUser?.uid ?: return Result.failure(IllegalStateException("Not signed in"))
         val path = "users/$uid"
@@ -599,6 +617,119 @@ class ShivamOrderRepository(
             throw e
         } catch (e: Exception) {
             return firestoreFailure(e, OperationType.DELETE, path)
+        }
+    }
+
+    /**
+     * Persists a camera-scanned product: KB-size compressed image + AI-detected product
+     * type linked to its vendor. Re-scanning the same brand+product UPDATES the existing
+     * record (new photo/vendor) instead of duplicating it.
+     */
+    suspend fun saveProductMemory(
+        workspace: Workspace,
+        companyName: String,
+        productName: String,
+        productType: String,
+        vendorName: String,
+        imageBase64: String,
+        actorName: String
+    ): Result<ProductMemory> {
+        val cleanCompany = TextNormalizer.normalizeDisplay(companyName, 80).ifBlank { "Unknown Brand" }
+        val cleanProduct = TextNormalizer.normalizeDisplay(productName, 120).ifBlank { productType.ifBlank { "Product" } }
+        val cleanType = TextNormalizer.normalizeDisplay(productType, 60).ifBlank { cleanProduct.take(60) }
+        val cleanVendor = TextNormalizer.normalizeDisplay(vendorName, 80)
+        val cleanImage = imageBase64.take(320_000)
+        if (cleanVendor.isBlank() || cleanImage.isBlank()) {
+            return Result.failure(IllegalArgumentException("Vendor name and product photo are required."))
+        }
+        val companyKey = TextNormalizer.toFirestoreKey(cleanCompany, 80)
+        val productKey = TextNormalizer.toFirestoreKey(cleanProduct, 120)
+        val vendorKey = TextNormalizer.toFirestoreKey(cleanVendor, 80)
+        val docId = TextNormalizer.toFirestoreKey("${companyKey}_${productKey}", 120)
+        val path = "workspaces/${workspace.id}/product_memory/$docId"
+
+        return try {
+            val uid = requireUserId()
+            val cleanActor = TextNormalizer.normalizeDisplay(actorName.ifBlank { "Team Member" }, 80)
+            val members = (workspace.memberUids + uid).distinct().take(20)
+            val docRef = db.collection("workspaces").document(workspace.id)
+                .collection("product_memory").document(docId)
+
+            val existed = docRef.get().await().exists()
+            if (existed) {
+                docRef.update(
+                    mapOf(
+                        "companyName" to cleanCompany,
+                        "companyKey" to companyKey,
+                        "productName" to cleanProduct,
+                        "productKey" to productKey,
+                        "productType" to cleanType,
+                        "vendorName" to cleanVendor,
+                        "vendorKey" to vendorKey,
+                        "imageBase64" to cleanImage,
+                        "memberUids" to members,
+                        "updatedByUid" to uid,
+                        "updatedByName" to cleanActor,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                docRef.set(
+                    mapOf(
+                        "workspaceId" to workspace.id,
+                        "companyName" to cleanCompany,
+                        "companyKey" to companyKey,
+                        "productName" to cleanProduct,
+                        "productKey" to productKey,
+                        "productType" to cleanType,
+                        "vendorName" to cleanVendor,
+                        "vendorKey" to vendorKey,
+                        "imageBase64" to cleanImage,
+                        "memberUids" to members,
+                        "createdByUid" to uid,
+                        "createdByName" to cleanActor,
+                        "updatedByUid" to uid,
+                        "updatedByName" to cleanActor,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            logActivityInternal(
+                workspaceId = workspace.id,
+                actionType = "SCAN_PRODUCT",
+                vendorName = cleanVendor,
+                companyName = cleanCompany,
+                summary = "Scanned $cleanType → $cleanVendor",
+                actorUid = uid,
+                actorName = cleanActor,
+                memberUids = members
+            )
+
+            Result.success(
+                ProductMemory(
+                    id = docId,
+                    workspaceId = workspace.id,
+                    companyName = cleanCompany,
+                    companyKey = companyKey,
+                    productName = cleanProduct,
+                    productKey = productKey,
+                    productType = cleanType,
+                    vendorName = cleanVendor,
+                    vendorKey = vendorKey,
+                    imageBase64 = cleanImage,
+                    memberUids = members,
+                    createdByUid = uid,
+                    createdByName = cleanActor,
+                    updatedByUid = uid,
+                    updatedByName = cleanActor
+                )
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            return firestoreFailure(e, OperationType.WRITE, path)
         }
     }
 

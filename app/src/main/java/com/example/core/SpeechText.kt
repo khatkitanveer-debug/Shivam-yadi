@@ -200,4 +200,58 @@ object SpeechText {
         LANG_HINDI -> "समझ नहीं आया. ऐसे बोलिए: 'Crazy Cat PIN number 1, 20 box' या 'Beauty People nail'."
         else -> "Samajh nahi aaya. Try: 'Crazy Cat PIN number 1, 20 box' or 'Beauty People nail'."
     }
+
+    // ----- Camera scan replies -----
+
+    /**
+     * Non-product guard reply: a wall / person / unusable photo must never become a
+     * product. The staff member is asked out loud to capture the product itself.
+     */
+    fun scanRejectedReply(language: String, rejection: String): String {
+        val reason = rejection.uppercase()
+        return when (language) {
+            LANG_GUJARATI -> when (reason) {
+                "WALL" -> "આ તો દિવાલ છે. પ્રોડક્ટના ફોટા તરફ કૅમેરા ફેરવીને ફરી ખેંચો."
+                "PERSON" -> "આમાં વ્યક્તિ દેખાય છે. પ્રોડક્ટનો ફોટો ખેંચો, ચહેરો નહીં."
+                "BLURRY" -> "ફોટો ઝાંખો છે. પ્રોડક્ટ નજીકથી સ્પષ્ટ ખેંચો."
+                "DARK" -> "ફોટો ઘાટો છે. પ્રકાશમાં ફરી ખેંચો."
+                else -> "આમાં પ્રોડક્ટ દેખાતી નથી. પ્રોડક્ટનો ફોટો ખેંચો."
+            }
+            LANG_HINDI -> when (reason) {
+                "WALL" -> "यह तो दीवार है. प्रोडक्ट की तरफ कैमरा घुमाकर फिर खींचें."
+                "PERSON" -> "इसमें व्यक्ति दिख रहा है. प्रोडक्ट का फोटो खींचिए, चेहरा नहीं."
+                "BLURRY" -> "फोटो धुंधला है. प्रोडक्ट पास से साफ खींचें."
+                "DARK" -> "फोटो गहरा है. उजाले में फिर खींचें."
+                else -> "इसमें प्रोडक्ट नहीं दिख रहा. प्रोडक्ट का फोटो खींचें."
+            }
+            else -> when (reason) {
+                "WALL" -> "Yeh to deewar hai. Product ki taraf camera ghumakar dobara kheencho."
+                "PERSON" -> "Isme person dikh raha hai. Product ka photo kheencho, chehra nahi."
+                "BLURRY" -> "Photo dhundhla hai. Product paas se saaf kheencho."
+                "DARK" -> "Photo dark hai. Ujale me dobara kheencho."
+                else -> "Isme product nahi dikh raha. Product ka photo kheencho."
+            }
+        }
+    }
+
+    /** Scan saved confirmation: "<Type> — vendor સાથે સાચવાઈ ગઈ". */
+    fun scanSavedReply(language: String, productType: String, vendor: String, isNewVendor: Boolean): String {
+        return when (language) {
+            LANG_GUJARATI -> if (isNewVendor) "નવો વેન્ડર $vendor ઉમેરાયો. $productType ફોટા સાથે $vendor પાસે સાચવાઈ."
+            else "$productType $vendor પાસે ફોટા સાથે સાચવાઈ."
+            LANG_HINDI -> if (isNewVendor) "नया वेंडर $vendor जुड़ गया. $productType फोटो के साथ $vendor पर सेव हुआ."
+            else "$productType फोटो के साथ $vendor पर सेव हुआ."
+            else -> if (isNewVendor) "New vendor $vendor created. $productType saved with photo under $vendor."
+            else "$productType saved with photo under $vendor."
+        }
+    }
+
+    /** Question spoken when a scanned item's vendor is not known yet. */
+    fun scanAskVendorReply(language: String, productType: String): String {
+        return when (language) {
+            LANG_GUJARATI -> "આ $productType કયા વેન્ડર પાસેથી આવે છે? નામ બોલો કે લખો."
+            LANG_HINDI -> "यह $productType किस वेंडर से आता है? नाम बोलिए या लिखिए."
+            else -> "Yeh $productType kaunse vendor se aata hai? Naam boliye ya likhiye."
+        }
+    }
 }

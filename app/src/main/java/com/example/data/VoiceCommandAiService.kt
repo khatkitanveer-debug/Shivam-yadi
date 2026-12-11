@@ -21,9 +21,12 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
 private const val AI_TAG = "VoiceCommandAiService"
-private const val PRIMARY_TIMEOUT_MS = 10_000L
-private const val FALLBACK_TIMEOUT_MS = 12_000L
-private const val VENDOR_RESOLVE_TIMEOUT_MS = 7_000L
+// FAST HYBRID: the AI is a helper, never a roadblock. Staff spoken commands must get a
+// reply in a couple of seconds in EVERY case, so the AI gets a tight deadline and the
+// local/heuristic path answers instantly whenever AI misses it.
+private const val PRIMARY_TIMEOUT_MS = 5_000L
+private const val FALLBACK_TIMEOUT_MS = 6_000L
+private const val VENDOR_RESOLVE_TIMEOUT_MS = 5_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")
 private val NON_TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:400|401|403)\\b")
@@ -115,10 +118,11 @@ class VoiceCommandAiService {
         )
     }
 
+    // Voice order payloads are tiny; small output budget = much faster generation.
     private fun buildConfig(level: ThinkingLevel) = generationConfig {
         responseMimeType = "application/json"
         responseSchema = voiceCommandSchema
-        maxOutputTokens = 4096
+        maxOutputTokens = 1024
         thinkingConfig = thinkingConfig {
             thinkingLevel = level
         }
@@ -127,7 +131,7 @@ class VoiceCommandAiService {
     private val primaryModel: GenerativeModel by lazy {
         Firebase.ai.generativeModel(
             modelName = "gemini-2.5-flash-lite",
-            generationConfig = buildConfig(ThinkingLevel.LOW),
+            generationConfig = buildConfig(ThinkingLevel.MINIMAL),
             systemInstruction = systemPrompt
         )
     }

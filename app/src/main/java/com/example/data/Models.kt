@@ -87,6 +87,34 @@ data class OrderActivityLog(
     @ServerTimestamp val createdAt: Timestamp? = null
 )
 
+/**
+ * A product the staff registered by SCANNING it with the camera: the KB-size compressed
+ * photo, the AI-detected product type ("Rubber", "Finger Rings", "Bracelet"...) and the
+ * vendor it comes from. Persisted so future scans auto-match the vendor and voice
+ * commands recognise the brand instantly.
+ */
+@Keep
+@IgnoreExtraProperties
+data class ProductMemory(
+    @DocumentId val id: String = "",
+    val workspaceId: String = "",
+    val companyName: String = "",
+    val companyKey: String = "",
+    val productName: String = "",
+    val productKey: String = "",
+    val productType: String = "",
+    val vendorName: String = "",
+    val vendorKey: String = "",
+    val imageBase64: String = "",
+    val memberUids: List<String> = emptyList(),
+    val createdByUid: String = "",
+    val createdByName: String = "",
+    val updatedByUid: String = "",
+    val updatedByName: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+)
+
 data class CompanyOrderGroup(
     val companyKey: String,
     val companyName: String,

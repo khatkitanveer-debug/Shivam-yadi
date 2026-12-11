@@ -47,6 +47,7 @@ import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Inventory2
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings as SettingsGear
 import androidx.compose.material.icons.rounded.Stop
@@ -119,6 +120,7 @@ import com.example.data.ShivamOrderRepository
 import com.example.data.VoiceCommandAiService
 import com.example.ui.HomeTab
 import com.example.ui.ShivamYadiViewModel
+import com.example.ui.screens.CameraScanOverlay
 import com.example.ui.VoiceUiStatus
 import com.example.ui.screens.ActivityLogScreen
 import com.example.ui.screens.AddOrEditMappingDialog
@@ -249,6 +251,7 @@ private fun AuthenticatedShivamApp(
                     appContext = app.applicationContext,
                     repository = ShivamOrderRepository(db),
                     aiService = VoiceCommandAiService(),
+                    productScanService = com.example.data.ProductScanAiService(),
                     currentUserId = currentUserId,
                     currentUserName = currentUserName
                 )
@@ -310,11 +313,15 @@ private fun AuthenticatedShivamApp(
                     currentUserId,
                     com.example.core.SpeechText.detectLanguage(spoken)
                 )
-                // While a vendor prompt is open, the next spoken words ARE the vendor answer.
-                if (viewModel.uiState.value.pendingMappingQueue.isNotEmpty()) {
-                    viewModel.answerVendorPromptWithVoice(spoken)
-                } else {
-                    viewModel.processVoiceOrTextCommand(spoken)
+                // While the camera scan is asking for a vendor, spoken words ARE that answer.
+                // While an order vendor prompt is open, the next spoken words ARE the vendor answer.
+                when {
+                    viewModel.uiState.value.scanStatus is com.example.ui.ScanUiStatus.AskVendor ->
+                        viewModel.answerScanVendorWithVoice(spoken)
+                    viewModel.uiState.value.pendingMappingQueue.isNotEmpty() ->
+                        viewModel.answerVendorPromptWithVoice(spoken)
+                    else ->
+                        viewModel.processVoiceOrTextCommand(spoken)
                 }
             },
             onRmsChanged = { viewModel.onVoiceAmplitude(it) },
@@ -361,6 +368,51 @@ private fun AuthenticatedShivamApp(
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(intent)
+    }
+
+    // ---- Camera scan (bottom-right capsule button) ----
+    var cameraPermissionRequested by remember { mutableStateOf(false) }
+    var showCameraScan by remember { mutableStateOf(false) }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            showCameraScan = true
+        } else {
+            val activity = context as? Activity
+            val permanentlyDenied = cameraPermissionRequested &&
+                activity != null &&
+                !androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(
+                    activity,
+                    Manifest.permission.CAMERA
+                )
+            viewModel.onVoiceError(
+                if (permanentlyDenied) {
+                    "Camera permission blocked. Enable it in App Settings to scan products."
+                } else {
+                    "કૅમેરા પરમિશન જરૂરી છે. પ્રોડક્ટ સ્કેન કરવા પરમિશન આપો."
+                }
+            )
+        }
+    }
+
+    fun handleCameraTap() {
+        runCatching {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.CAMERA
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                ttsManager.stop() // never let TTS audio bleed into any capture/answer flow
+                showCameraScan = true
+            } else {
+                cameraPermissionRequested = true
+                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            }
+        }.onFailure { t ->
+            android.util.Log.e("CameraScan", "camera tap failed", t)
+            viewModel.onVoiceError("કૅમેરા શરૂ થયો નથી. ફરી પ્રયાસ કરો.")
+        }
     }
 
     fun handleMicTap() {
@@ -512,10 +564,9 @@ private fun AuthenticatedShivamApp(
                 if (selectedVendorSummary == null) {
                     ShivamTopHeader(
                         shopName = activeWorkspace.name,
-                        memberCount = activeWorkspace.memberUids.size,
-                        joinCode = activeWorkspace.joinCode,
-                        onSettingsClick = { showSettingsDialog = true },
-                        onTeamClick = { showTeamDialog = true }
+                        brandsSelected = uiState.selectedTab == HomeTab.MAPPINGS,
+                        onBrandsClick = { viewModel.selectTab(HomeTab.MAPPINGS) },
+                        onSettingsClick = { showSettingsDialog = true }
                     )
                 }
             },
@@ -525,8 +576,9 @@ private fun AuthenticatedShivamApp(
                         selectedTab = uiState.selectedTab,
                         isListening = uiState.voiceStatus is VoiceUiStatus.Listening,
                         isProcessing = uiState.voiceStatus is VoiceUiStatus.Processing,
+                        cameraActive = showCameraScan,
                         onOrdersClick = { viewModel.selectTab(HomeTab.ORDERS) },
-                        onBrandsClick = { viewModel.selectTab(HomeTab.MAPPINGS) },
+                        onCameraClick = { handleCameraTap() },
                         onMicClick = { handleMicTap() }
                     )
                 }
@@ -542,6 +594,7 @@ private fun AuthenticatedShivamApp(
                 if (selectedVendorSummary != null) {
                     VendorOrderDetailScreen(
                         summary = selectedVendorSummary,
+                        productMemories = bundle.productMemories.filter { it.vendorKey == selectedVendorSummary.vendorKey },
                         highlightedCompanyKey = uiState.highlightedCompanyKey,
                         isSubmitting = uiState.isSubmitting,
                         onBack = { viewModel.closeVendorDetail() },
@@ -728,10 +781,12 @@ private fun AuthenticatedShivamApp(
         )
     }
 
-    // 6. Settings dialog: Sounds (spoken replies) + Team activity + version info.
+    // 6. Settings dialog: Sounds (spoken replies) + Team activity + shop/join code + version.
     if (showSettingsDialog) {
         ShivamSettingsDialog(
             ttsEnabled = ttsEnabled,
+            joinCode = activeWorkspace.joinCode,
+            memberCount = activeWorkspace.memberUids.size,
             onToggleTts = {
                 val next = !ttsEnabled
                 ttsEnabled = next
@@ -740,6 +795,12 @@ private fun AuthenticatedShivamApp(
             onOpenActivity = {
                 showSettingsDialog = false
                 showActivityOverlay = true
+            },
+            onOpenTeam = {
+                // Full join-code management (share code, switch shop, sign out) lives in
+                // the team dialog — opened from here so the top bar stays clean.
+                showSettingsDialog = false
+                showTeamDialog = true
             },
             onDismiss = { showSettingsDialog = false }
         )
@@ -793,6 +854,52 @@ private fun AuthenticatedShivamApp(
         }
     }
 
+    // 8. Camera scan overlay (bottom-right capsule button): capture -> AI product scan
+    // -> vendor auto-link / vendor-ask. Closes with the X button or system back.
+    if (showCameraScan) {
+        CameraScanOverlay(
+            scanStatus = uiState.scanStatus,
+            productMemories = bundle.productMemories,
+            knownVendors = knownVendors,
+            isSubmitting = uiState.isSubmitting,
+            isListening = uiState.voiceStatus is VoiceUiStatus.Listening,
+            onCaptured = { bytes -> viewModel.onScanCaptured(bytes) },
+            onSpeakVendorAnswer = {
+                runCatching {
+                    ttsManager.stop() // never let TTS bleed into the mic
+                    val granted = ContextCompat.checkSelfPermission(
+                        context,
+                        Manifest.permission.RECORD_AUDIO
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (granted) {
+                        val locale = resolveVoiceLocale()
+                        lastVoiceLocale = locale
+                        voiceManager.startListening(locale)
+                    } else {
+                        micPermissionRequested = true
+                        recordAudioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    }
+                }.onFailure { t ->
+                    android.util.Log.e("Mic", "scan vendor answer mic failed", t)
+                    viewModel.onVoiceError("માઇક શરૂ થઈ નથી. વેન્ડરનું નામ લખો.")
+                }
+            },
+            onTextTyped = {
+                // Staff switched to the keyboard while the scan asks for a vendor.
+                if (uiState.voiceStatus is VoiceUiStatus.Listening) {
+                    voiceManager.stopListening()
+                }
+            },
+            onConfirmVendor = { vendor -> viewModel.confirmScanVendor(vendor) },
+            onRetake = { viewModel.resetScanToReady() },
+            onClose = {
+                voiceManager.stopListening()
+                viewModel.closeScanOverlay()
+                showCameraScan = false
+            }
+        )
+    }
+
     val pendingUpdate = availableUpdate
     if (showUpdateDialog && pendingUpdate != null) {
         AlertDialog(
@@ -836,10 +943,9 @@ private fun AuthenticatedShivamApp(
 @Composable
 private fun ShivamTopHeader(
     shopName: String,
-    memberCount: Int,
-    joinCode: String,
-    onSettingsClick: () -> Unit,
-    onTeamClick: () -> Unit
+    brandsSelected: Boolean,
+    onBrandsClick: () -> Unit,
+    onSettingsClick: () -> Unit
 ) {
     Surface(
         color = ShivamMidnightMid.copy(alpha = 0.85f),
@@ -891,33 +997,39 @@ private fun ShivamTopHeader(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
+                // Brands action moved UP here from the bottom capsule — the top bar stays
+                // clean: shop identity + brands + settings. The join code now lives in
+                // Settings (gear icon) so it no longer crowds this bar.
                 Surface(
-                    onClick = onTeamClick,
+                    onClick = onBrandsClick,
                     shape = RoundedCornerShape(12.dp),
-                    color = ShivamSurfaceElevated,
-                    border = BorderStroke(1.dp, ShivamBorderSubtle),
-                    modifier = Modifier.testTag("top_team_code_button")
+                    color = if (brandsSelected) ShivamAccentCyan.copy(alpha = 0.22f) else ShivamSurfaceElevated,
+                    border = BorderStroke(
+                        1.dp,
+                        if (brandsSelected) ShivamAccentCyan else ShivamBorderSubtle
+                    ),
+                    modifier = Modifier.testTag("top_brands_button")
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Groups,
-                            contentDescription = stringResource(R.string.cd_team_code),
+                            imageVector = Icons.Rounded.Link,
+                            contentDescription = stringResource(R.string.tab_mappings),
                             tint = ShivamAccentCyan,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "$joinCode ($memberCount)",
+                            text = stringResource(R.string.tab_mappings),
                             style = MaterialTheme.typography.labelMedium,
                             color = ShivamSilverBright
                         )
                     }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                // Settings: sounds toggle + team activity live here now (one tidy gear icon).
+                // Settings: sounds + team activity + shop/join code live here (one tidy gear icon).
                 Surface(
                     onClick = onSettingsClick,
                     shape = RoundedCornerShape(12.dp),
@@ -944,8 +1056,9 @@ private fun ShivamVoiceBottomBar(
     selectedTab: HomeTab,
     isListening: Boolean,
     isProcessing: Boolean,
+    cameraActive: Boolean,
     onOrdersClick: () -> Unit,
-    onBrandsClick: () -> Unit,
+    onCameraClick: () -> Unit,
     onMicClick: () -> Unit
 ) {
     val pulseScale by rememberInfiniteTransition(label = "barMicPulse").animateFloat(
@@ -1012,11 +1125,13 @@ private fun ShivamVoiceBottomBar(
                         modifier = Modifier.weight(1f)
                     )
                     Spacer(modifier = Modifier.width(72.dp))
+                    // Camera scan replaced the Brands item (brands moved to the top bar):
+                    // scan a product -> AI identifies it -> vendor links automatically.
                     CapsuleNavItem(
-                        icon = Icons.Rounded.Link,
-                        label = stringResource(R.string.tab_mappings),
-                        selected = selectedTab == HomeTab.MAPPINGS,
-                        onClick = onBrandsClick,
+                        icon = Icons.Rounded.PhotoCamera,
+                        label = stringResource(R.string.tab_camera),
+                        selected = cameraActive,
+                        onClick = onCameraClick,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -1118,8 +1233,11 @@ private fun CapsuleNavItem(
 @Composable
 private fun ShivamSettingsDialog(
     ttsEnabled: Boolean,
+    joinCode: String,
+    memberCount: Int,
     onToggleTts: () -> Unit,
     onOpenActivity: () -> Unit,
+    onOpenTeam: () -> Unit,
     onDismiss: () -> Unit
 ) {
     AlertDialog(
@@ -1170,6 +1288,48 @@ private fun ShivamSettingsDialog(
                                 checkedThumbColor = ShivamOnAccent
                             ),
                             modifier = Modifier.testTag("settings_sounds_switch")
+                        )
+                    }
+                }
+
+                // SHOP / JOIN CODE — moved here from the top bar so the header stays clean.
+                Surface(
+                    onClick = onOpenTeam,
+                    shape = RoundedCornerShape(14.dp),
+                    color = ShivamSurfaceElevated,
+                    border = BorderStroke(1.dp, ShivamBorderSubtle),
+                    modifier = Modifier.testTag("settings_team_code_row")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Groups,
+                            contentDescription = null,
+                            tint = ShivamAccentCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "ટીમ અને શોપ કોડ",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = ShivamSilverBright
+                            )
+                            Text(
+                                text = "$joinCode ($memberCount) • શેર કરો / બદલો",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ShivamSilverMuted
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = ShivamSilverMuted,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }

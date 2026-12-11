@@ -110,7 +110,7 @@ service cloud.firestore {
 
     function isValidOrderActivityLog(data, workspaceId) {
       return data.workspaceId == workspaceId &&
-             data.actionType is string && data.actionType in ['ADD', 'EDIT', 'DELETE', 'CLEAR_VENDOR', 'MAP_VENDOR'] &&
+             data.actionType is string && data.actionType in ['ADD', 'EDIT', 'DELETE', 'CLEAR_VENDOR', 'MAP_VENDOR', 'SCAN_PRODUCT'] &&
              data.vendorName is string && data.vendorName.size() >= 1 && data.vendorName.size() <= 80 &&
              data.companyName is string && data.companyName.size() <= 80 &&
              data.summary is string && data.summary.size() >= 1 && data.summary.size() <= 240 &&
@@ -118,6 +118,25 @@ service cloud.firestore {
              data.actorName is string && data.actorName.size() >= 1 && data.actorName.size() <= 80 &&
              isValidMemberList(data.memberUids) &&
              isValidTimestamp(data.createdAt);
+    }
+
+    function isValidProductMemory(data, workspaceId) {
+      return data.workspaceId == workspaceId &&
+             data.vendorName is string && data.vendorName.size() >= 1 && data.vendorName.size() <= 80 &&
+             data.vendorKey is string && data.vendorKey.size() >= 1 && data.vendorKey.size() <= 80 && data.vendorKey.matches('^[a-z0-9_\\-]+$') &&
+             data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 80 &&
+             data.companyKey is string && data.companyKey.size() >= 1 && data.companyKey.size() <= 120 && data.companyKey.matches('^[a-z0-9_\\-]+$') &&
+             data.productName is string && data.productName.size() >= 1 && data.productName.size() <= 120 &&
+             data.productKey is string && data.productKey.size() >= 1 && data.productKey.size() <= 120 && data.productKey.matches('^[a-z0-9_\\-]+$') &&
+             data.productType is string && data.productType.size() >= 1 && data.productType.size() <= 60 &&
+             data.imageBase64 is string && data.imageBase64.size() >= 8 && data.imageBase64.size() <= 320000 &&
+             isValidMemberList(data.memberUids) &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 80 &&
+             data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+             data.updatedByName is string && data.updatedByName.size() >= 1 && data.updatedByName.size() <= 80 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
     }
 
     // --- COLLECTION: /users/{userId} ---
@@ -308,6 +327,43 @@ service cloud.firestore {
 
         allow delete: if isSignedIn() && isValidId(workspaceId) && isValidId(logId) &&
                          get(/databases/$(database)/documents/workspaces/$(workspaceId)).data.ownerId == request.auth.uid;
+      }
+
+      // --- SUBCOLLECTION: product_memory (camera scan records) ---
+      match /product_memory/{memoryId} {
+        allow get: if isSignedIn() && isValidId(workspaceId) && isValidId(memoryId) &&
+                      ((request.auth.uid in existing().memberUids) || isWorkspaceMemberDoc(workspaceId));
+
+        allow list: if isSignedIn() && (request.auth.uid in resource.data.memberUids);
+
+        allow create: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(memoryId) &&
+                         incoming().createdByUid == request.auth.uid &&
+                         incoming().updatedByUid == request.auth.uid &&
+                         (request.auth.uid in incoming().memberUids) &&
+                         incoming().keys().hasAll(['workspaceId', 'companyName', 'companyKey', 'productName', 'productKey', 'productType', 'vendorName', 'vendorKey', 'imageBase64', 'memberUids', 'createdByUid', 'createdByName', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['workspaceId', 'companyName', 'companyKey', 'productName', 'productKey', 'productType', 'vendorName', 'vendorKey', 'imageBase64', 'memberUids', 'createdByUid', 'createdByName', 'updatedByUid', 'updatedByName', 'createdAt', 'updatedAt']) &&
+                         isValidProductMemory(incoming(), workspaceId) &&
+                         isWorkspaceMemberDoc(workspaceId);
+
+        allow update: if isSignedIn() &&
+                         isValidId(workspaceId) &&
+                         isValidId(memoryId) &&
+                         isValidProductMemory(incoming(), workspaceId) &&
+                         incoming().workspaceId == existing().workspaceId &&
+                         incoming().createdByUid == existing().createdByUid &&
+                         incoming().createdByName == existing().createdByName &&
+                         incoming().createdAt == existing().createdAt &&
+                         isWorkspaceMemberDoc(workspaceId) && (
+                           // Action 1: Re-scan updates photo/type/vendor info
+                           (incoming().updatedByUid == request.auth.uid &&
+                            incoming().diff(existing()).affectedKeys().hasOnly(['companyName', 'companyKey', 'productName', 'productKey', 'productType', 'vendorName', 'vendorKey', 'imageBase64', 'memberUids', 'updatedByUid', 'updatedByName', 'updatedAt'])) ||
+                           // Action 2: Sync denormalized memberUids when team roster changes
+                           (incoming().diff(existing()).affectedKeys().hasOnly(['memberUids', 'updatedAt']))
+                         );
+
+        allow delete: if isSignedIn() && isValidId(workspaceId) && isValidId(memoryId) && isWorkspaceMemberDoc(workspaceId);
       }
     }
   }
