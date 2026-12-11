@@ -61,4 +61,18 @@ class ScanRepliesTest {
         assertTrue(SpeechText.scanSavedReply(SpeechText.LANG_ENGLISH, "Rubber", "ABC Party", false).contains("ABC Party"))
         assertTrue(SpeechText.scanAskVendorReply(SpeechText.LANG_ENGLISH, "Rubber").contains("vendor"))
     }
+
+    @Test
+    fun `manual fallback reply never loses the photo promise`() {
+        // When the AI scan is unreachable the flow must still complete by hand:
+        // the spoken reply promises name + vendor entry AND that the photo is kept.
+        val gu = SpeechText.scanManualFallbackReply(SpeechText.LANG_GUJARATI)
+        assertTrue(gu.contains("સાચવો"))
+        assertTrue(gu.contains("ફોટો"))
+        val hi = SpeechText.scanManualFallbackReply(SpeechText.LANG_HINDI)
+        assertTrue(hi.contains("वेंडर"))
+        val en = SpeechText.scanManualFallbackReply(SpeechText.LANG_ENGLISH)
+        assertTrue(en.contains("vendor"))
+        assertTrue(en.contains("photo"))
+    }
 }

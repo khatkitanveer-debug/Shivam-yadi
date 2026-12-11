@@ -46,10 +46,23 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 
 private const val VM_TAG = "ShivamYadiVM"
 private const val STOP_TIMEOUT_MS = 5000L
 private const val DUPLICATE_WINDOW_MS = 8000L
+
+// FAST RESPONSE GUARANTEE: Firestore Task.await() can stay pending for MINUTES on a
+// weak network. A single hung write used to keep the mic spinner spinning forever AND
+// left commandInFlight=true, so every later command was dismissed as a "duplicate" —
+// the whole voice pipeline felt dead. Every repository call below is therefore time-
+// bounded, and the whole command coroutine carries a hard deadline. After the deadline
+// the app ALWAYS answers out loud and returns to Idle, in every situation.
+private const val REPO_TIMEOUT_MS = 9_000L
+private const val SCAN_PERSIST_TIMEOUT_MS = 12_000L
+private const val VOICE_COMMAND_TOTAL_MS = 20_000L
+private const val SCAN_FLOW_TOTAL_MS = 30_000L
 
 enum class HomeTab {
     ORDERS,
@@ -82,7 +95,9 @@ sealed interface ScanUiStatus {
         val imageBase64: String,
         val brandName: String,
         val productName: String,
-        val productType: String
+        val productType: String,
+        /** True when the AI scan failed — staff types the product name + vendor by hand. */
+        val aiFailed: Boolean = false
     ) : ScanUiStatus
     data class Saved(
         val imageBase64: String,
@@ -177,6 +192,21 @@ class ShivamYadiViewModel(
             val merged = state.pendingMappingQueue + prompts.filter { "${it.companyKey}|${it.submissionId}" !in existing }
             state.copy(pendingMappingQueue = merged)
         }
+    }
+
+    /**
+     * Runs a repository call under a hard deadline. Firestore writes are eventually-
+     * consistent and idempotent (submissionId guard), so a client-side timeout is safe:
+     * the write may still commit later and the snapshot listener will show it.
+     * A timed-out call NEVER hangs the UI — the caller gets an instant friendly failure.
+     */
+    private suspend fun <T> boundedRepoCall(
+        timeoutMs: Long = REPO_TIMEOUT_MS,
+        failMsg: String,
+        block: suspend () -> Result<T>
+    ): Result<T> {
+        return withTimeoutOrNull(timeoutMs) { block() }
+            ?: Result.failure(java.io.IOException(failMsg))
     }
 
     private fun unwrapFirestoreError(error: Throwable): Throwable {
@@ -435,6 +465,10 @@ class ShivamYadiViewModel(
             val ai = aiService.parseVoiceCommand(utterance, knownCompanies, knownVendors)
             if (ai.intent == VoiceIntent.UNKNOWN) VoiceCommandParseResult(local, CommandParseSource.Local)
             else VoiceCommandParseResult(ai, CommandParseSource.Ai)
+        } catch (e: TimeoutCancellationException) {
+            // NEVER swallow the caller's deadline token (it extends CancellationException,
+            // so a generic catch would absorb the outer hard deadline). Let it propagate.
+            throw e
         } catch (e: Exception) {
             Log.w(VM_TAG, "AI fallback unavailable, using local parser result", e)
             VoiceCommandParseResult(local, CommandParseSource.Local)
@@ -676,6 +710,42 @@ class ShivamYadiViewModel(
             }
 
             try {
+                // HARD DEADLINE: no matter what happens below (slow AI, hung Firestore,
+                // OEM recognizer stall), the spinner NEVER lives past this limit — the
+                // user always gets a spoken reply and a responsive mic again.
+                withTimeout(VOICE_COMMAND_TOTAL_MS) {
+                    handleParsedCommand(utterance, workspace)
+                }
+            } catch (e: TimeoutCancellationException) {
+                clearCommandInFlight()
+                Log.e(VM_TAG, "Voice command timed out", e)
+                _uiState.update {
+                    it.copy(
+                        voiceStatus = VoiceUiStatus.Idle,
+                        errorMessage = "નેટવર્ક ધીમો છે. કમાન્ડ ફરી બોલો કે નીચે ટાઇપ કરીને મોકલો.",
+                        ttsSpeak = "નેટવર્ક ધીમો છે. કમાન્ડ ફરી બોલો."
+                    )
+                }
+            } catch (e: CancellationException) {
+                clearCommandInFlight()
+                throw e
+            } catch (e: Exception) {
+                clearCommandInFlight()
+                Log.e(VM_TAG, "Voice command failed", e)
+                _uiState.update {
+                    it.copy(
+                        voiceStatus = VoiceUiStatus.Idle,
+                        errorMessage = e.localizedMessage ?: "Failed to understand command.",
+                        ttsSpeak = SpeechText.notUnderstoodReply(_uiState.value.replyLanguage)
+                    )
+                }
+            }
+        }
+    }
+
+    /** Parses + routes one utterance. Always terminates; caller owns the deadline. */
+    private suspend fun handleParsedCommand(utterance: String, workspace: Workspace) {
+        run {
                 val mappings = workspaceBundle.value.mappings
                 val knownCompanies = mappings.map { it.companyName }
                 val vendors = knownVendors.value
@@ -698,7 +768,7 @@ class ShivamYadiViewModel(
                                     ttsSpeak = note
                                 )
                             }
-                            return@launch
+                            return
                         }
                         // Strengthen idempotency with parsed-content fingerprint.
                         val contentFingerprint = "add:" + parsed.items.joinToString("|") {
@@ -770,28 +840,6 @@ class ShivamYadiViewModel(
                         }
                     }
                 }
-            } catch (e: TimeoutCancellationException) {
-                clearCommandInFlight()
-                Log.e(VM_TAG, "Voice command timed out", e)
-                _uiState.update {
-                    it.copy(
-                        voiceStatus = VoiceUiStatus.Idle,
-                        errorMessage = "Command parsing timed out. Please try again or use Manual entry."
-                    )
-                }
-            } catch (e: CancellationException) {
-                clearCommandInFlight()
-                throw e
-            } catch (e: Exception) {
-                clearCommandInFlight()
-                Log.e(VM_TAG, "Voice command failed", e)
-                _uiState.update {
-                    it.copy(
-                        voiceStatus = VoiceUiStatus.Idle,
-                        errorMessage = e.localizedMessage ?: "Failed to understand command."
-                    )
-                }
-            }
         }
     }
 
@@ -897,13 +945,18 @@ class ShivamYadiViewModel(
                 }
 
             if (mapping != null) {
-                val res = repository.addOrAggregateOrderItems(
-                    workspace = workspace,
-                    vendorName = mapping.vendorName,
-                    lines = companyLines.map { it.copy(companyName = mapping.companyName) },
-                    submissionId = submissionId,
-                    actorName = currentUserName
-                )
+                // Time-bounded: a hung Firestore write must NEVER keep the mic spinner
+                // alive. The write is idempotent (submissionId), so if it commits late
+                // the snapshot listener still shows it.
+                val res = boundedRepoCall(failMsg = "Network slow — order save nathi thayu. Internet check kari ne retry karo.") {
+                    repository.addOrAggregateOrderItems(
+                        workspace = workspace,
+                        vendorName = mapping.vendorName,
+                        lines = companyLines.map { it.copy(companyName = mapping.companyName) },
+                        submissionId = submissionId,
+                        actorName = currentUserName
+                    )
+                }
                 res.fold(
                     onSuccess = { count ->
                         if (count > 0) {
@@ -994,12 +1047,14 @@ class ShivamYadiViewModel(
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmitting = true, errorMessage = null) }
-            val mapRes = repository.saveCompanyMapping(
-                workspace = workspace,
-                companyName = correctedCompany,
-                vendorName = cleanVendor,
-                actorName = currentUserName
-            )
+            val mapRes = boundedRepoCall(failMsg = "Network slow — vendor mapping save nathi thayu. Retry karo.") {
+                repository.saveCompanyMapping(
+                    workspace = workspace,
+                    companyName = correctedCompany,
+                    vendorName = cleanVendor,
+                    actorName = currentUserName
+                )
+            }
             if (mapRes.isFailure) {
                 _uiState.update {
                     it.copy(
@@ -1010,13 +1065,15 @@ class ShivamYadiViewModel(
                 return@launch
             }
 
-            val addRes = repository.addOrAggregateOrderItems(
-                workspace = workspace,
-                vendorName = cleanVendor,
-                lines = linesToCommit,
-                submissionId = currentPrompt.submissionId,
-                actorName = currentUserName
-            )
+            val addRes = boundedRepoCall(failMsg = "Network slow — items add nathi thayu. Tap Save again to retry.") {
+                repository.addOrAggregateOrderItems(
+                    workspace = workspace,
+                    vendorName = cleanVendor,
+                    lines = linesToCommit,
+                    submissionId = currentPrompt.submissionId,
+                    actorName = currentUserName
+                )
+            }
             addRes.fold(
                 onSuccess = { count ->
                     // Self-learning: remember the spoken guess → corrected brand mapping.
@@ -1119,9 +1176,14 @@ class ShivamYadiViewModel(
                 isNewVendor = false
             } else {
                 // Free-quota AI second opinion before creating a new vendor (5-10 cmds/day → quota is plenty).
+                // A TIMEOUT is not a failure: fall back to the spoken name immediately so
+                // the answer never leaves the dialog hanging on a spinner.
                 val ai = if (vendors.isNotEmpty()) {
                     try {
                         aiService.resolveVendorAnswer(raw, vendors)
+                    } catch (e: TimeoutCancellationException) {
+                        Log.w(VM_TAG, "vendor AI resolve timed out — using spoken name", e)
+                        null
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -1193,102 +1255,154 @@ class ShivamYadiViewModel(
         if (_uiState.value.scanStatus is ScanUiStatus.Scanning) return
 
         viewModelScope.launch {
-            _uiState.update { it.copy(scanStatus = ScanUiStatus.Scanning) }
-
-            // 1. KB-size compression (fast, keeps Firestore doc + AI upload light).
-            val compressed = withContext(Dispatchers.Default) {
-                runCatching { ImageCompressor.compress(jpegBytes) }.getOrNull()
-            }
-            if (compressed == null) {
+            try {
+                // Total deadline for the whole scan flow: the "Scanning" spinner can
+                // NEVER spin forever (compression + AI + persistence are all bounded).
+                withTimeout(SCAN_FLOW_TOTAL_MS) {
+                    runScanFlow(workspace, jpegBytes)
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.w(VM_TAG, "scan flow timed out", e)
                 _uiState.update {
                     it.copy(
-                        scanStatus = ScanUiStatus.Error("ફોટો તૈયાર નથી. ફરી ખેંચો."),
-                        ttsSpeak = "ફોટો તૈયાર નથી. ફરી ખેંચો."
+                        scanStatus = ScanUiStatus.Error("સ્કેન ધીમો છે. ફરી ખેંચો કે નેટવર્ક જોઈને પ્રયાસ કરો."),
+                        ttsSpeak = "સ્કેન ધીમો છે. ફરી પ્રયાસ કરો."
                     )
                 }
-                return@launch
-            }
-
-            // 2. AI vision inspection (bounded timeout inside the service).
-            val scan = try {
-                productScanService.scanProductImage(compressed.base64)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Log.w(VM_TAG, "product scan unavailable", e)
+                Log.w(VM_TAG, "scan flow failed", e)
                 _uiState.update {
                     it.copy(
-                        scanStatus = ScanUiStatus.Error("સ્કેન થઈ નથી. નેટવર્ક જોઈને ફરી પ્રયાસ કરો."),
-                        ttsSpeak = "સ્કેન થઈ નથી. નેટવર્ક જોઈને ફરી પ્રયાસ કરો."
+                        scanStatus = ScanUiStatus.Error("સ્કેન થઈ નથી. ફરી ખેંચો."),
+                        ttsSpeak = "સ્કેન થઈ નથી. ફરી ખેંચો."
                     )
                 }
-                return@launch
             }
+        }
+    }
 
-            // 3. Non-product guard: wall / person / unusable photo never becomes a product.
-            if (!scan.isProduct) {
-                val msg = SpeechText.scanRejectedReply(_uiState.value.replyLanguage, scan.rejection)
+    private suspend fun runScanFlow(workspace: Workspace, jpegBytes: ByteArray) {
+        _uiState.update { it.copy(scanStatus = ScanUiStatus.Scanning) }
+
+        // 1. KB-size compression (fast, keeps Firestore doc + AI upload light).
+        val compressed = withContext(Dispatchers.Default) {
+            runCatching { ImageCompressor.compress(jpegBytes) }.getOrNull()
+        }
+        if (compressed == null) {
+            _uiState.update {
+                it.copy(
+                    scanStatus = ScanUiStatus.Error("ફોટો તૈયાર નથી. ફરી ખેંચો."),
+                    ttsSpeak = "ફોટો તૈયાર નથી. ફરી ખેંચો."
+                )
+            }
+            return
+        }
+
+        // 2. AI vision inspection (bounded timeouts + lite-model retry inside the service).
+        //    If the AI is unreachable or slow, the scan does NOT dead-end: staff names the
+        //    product by hand and the photo + vendor are still saved (manual fallback).
+        //    NOTE: TimeoutCancellationException extends CancellationException — it must be
+        //    caught FIRST or the timeout would silently cancel this coroutine and leave
+        //    the "Scanning" spinner spinning forever.
+        val scan = try {
+            productScanService.scanProductImage(compressed.base64)
+        } catch (e: TimeoutCancellationException) {
+            Log.w(VM_TAG, "product scan timed out — manual entry fallback", e)
+            enterManualScanFallback(compressed.base64)
+            return
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(VM_TAG, "product scan unavailable — manual entry fallback", e)
+            enterManualScanFallback(compressed.base64)
+            return
+        }
+
+        // 3. Non-product guard: wall / person / unusable photo never becomes a product.
+        if (!scan.isProduct) {
+            val msg = SpeechText.scanRejectedReply(_uiState.value.replyLanguage, scan.rejection)
+            _uiState.update {
+                it.copy(
+                    scanStatus = ScanUiStatus.Rejected(scan.rejection, msg),
+                    ttsSpeak = msg
+                )
+            }
+            return
+        }
+
+        val brand = scan.brandName.ifBlank { scan.productType.ifBlank { "Unknown Brand" } }
+        val product = scan.productName.ifBlank { scan.productType.ifBlank { brand } }
+
+        // 4. Smart vendor match: brand already mapped to a vendor? Link instantly.
+        val matchedVendor = findVendorForBrand(brand)
+        if (matchedVendor != null) {
+            val saved = persistScanRecord(workspace, brand, product, scan.productType, matchedVendor, compressed.base64)
+            if (saved.isFailure) {
+                val err = saved.exceptionOrNull()?.localizedMessage ?: "સાચવવામાં નિષ્ફળ. ફરી પ્રયાસ કરો."
                 _uiState.update {
                     it.copy(
-                        scanStatus = ScanUiStatus.Rejected(scan.rejection, msg),
-                        ttsSpeak = msg
+                        scanStatus = ScanUiStatus.Error(err),
+                        ttsSpeak = err
                     )
                 }
-                return@launch
+                return
             }
-
-            val brand = scan.brandName.ifBlank { scan.productType.ifBlank { "Unknown Brand" } }
-            val product = scan.productName.ifBlank { scan.productType.ifBlank { brand } }
-
-            // 4. Smart vendor match: brand already mapped to a vendor? Link instantly.
-            val matchedVendor = findVendorForBrand(brand)
-            if (matchedVendor != null) {
-                val saved = persistScanRecord(workspace, brand, product, scan.productType, matchedVendor, compressed.base64)
-                if (saved.isFailure) {
-                    val err = saved.exceptionOrNull()?.localizedMessage ?: "સાચવવામાં નિષ્ફળ. ફરી પ્રયાસ કરો."
-                    _uiState.update {
-                        it.copy(
-                            scanStatus = ScanUiStatus.Error(err),
-                            ttsSpeak = err
+            _uiState.update { state ->
+                ScanUiStatus.Saved(
+                    imageBase64 = compressed.base64,
+                    brandName = brand,
+                    productName = product,
+                    productType = scan.productType.ifBlank { product },
+                    vendorName = matchedVendor,
+                    isNewVendor = false
+                ).let { savedStatus ->
+                    state.copy(
+                        scanStatus = savedStatus,
+                        ttsSpeak = SpeechText.scanSavedReply(
+                            state.replyLanguage,
+                            savedStatus.productType,
+                            matchedVendor,
+                            false
                         )
-                    }
-                    return@launch
+                    )
                 }
-                _uiState.update { state ->
-                    ScanUiStatus.Saved(
+            }
+        } else {
+            // 5. Unknown item: ask which vendor — the question is spoken like an assistant.
+            val question = SpeechText.scanAskVendorReply(_uiState.value.replyLanguage, scan.productType.ifBlank { product })
+            _uiState.update {
+                it.copy(
+                    scanStatus = ScanUiStatus.AskVendor(
                         imageBase64 = compressed.base64,
                         brandName = brand,
                         productName = product,
-                        productType = scan.productType.ifBlank { product },
-                        vendorName = matchedVendor,
-                        isNewVendor = false
-                    ).let { savedStatus ->
-                        state.copy(
-                            scanStatus = savedStatus,
-                            ttsSpeak = SpeechText.scanSavedReply(
-                                state.replyLanguage,
-                                savedStatus.productType,
-                                matchedVendor,
-                                false
-                            )
-                        )
-                    }
-                }
-            } else {
-                // 5. Unknown item: ask which vendor — the question is spoken like an assistant.
-                val question = SpeechText.scanAskVendorReply(_uiState.value.replyLanguage, scan.productType.ifBlank { product })
-                _uiState.update {
-                    it.copy(
-                        scanStatus = ScanUiStatus.AskVendor(
-                            imageBase64 = compressed.base64,
-                            brandName = brand,
-                            productName = product,
-                            productType = scan.productType.ifBlank { product }
-                        ),
-                        ttsSpeak = question
-                    )
-                }
+                        productType = scan.productType.ifBlank { product }
+                    ),
+                    ttsSpeak = question
+                )
             }
+        }
+    }
+
+    /**
+     * AI scan is unavailable (offline / quota / slow) — the scan flow must STILL complete.
+     * Staff types the product name + vendor manually; the compressed photo is saved with
+     * them, exactly like a normal scan result. Nothing is lost.
+     */
+    private fun enterManualScanFallback(imageBase64: String) {
+        _uiState.update {
+            it.copy(
+                scanStatus = ScanUiStatus.AskVendor(
+                    imageBase64 = imageBase64,
+                    brandName = "",
+                    productName = "",
+                    productType = "પ્રોડક્ટ",
+                    aiFailed = true
+                ),
+                ttsSpeak = SpeechText.scanManualFallbackReply(_uiState.value.replyLanguage)
+            )
         }
     }
 
@@ -1309,7 +1423,10 @@ class ShivamYadiViewModel(
      * (creates the vendor when new), saves the compressed photo + product type against the
      * vendor record, and self-learns the brand so voice commands resolve it next time.
      */
-    fun confirmScanVendor(vendorName: String) {
+    fun confirmScanVendor(
+        vendorName: String,
+        productNameOverride: String? = null
+    ) {
         val workspace = workspaceBundle.value.activeWorkspace ?: return
         val current = _uiState.value.scanStatus as? ScanUiStatus.AskVendor ?: return
         if (_uiState.value.isSubmitting) return
@@ -1318,37 +1435,40 @@ class ShivamYadiViewModel(
             _uiState.update { it.copy(errorMessage = "વેન્ડરનું નામ લખો કે બોલો.") }
             return
         }
+        // Staff-corrected product name (manual fallback / fixing the AI guess).
+        val typedProduct = TextNormalizer.normalizeDisplay(productNameOverride.orEmpty(), 120)
+        val finalProduct = typedProduct.ifBlank { current.productName.ifBlank { current.productType } }
 
         viewModelScope.launch {
             _uiState.update { it.copy(isSubmitting = true, errorMessage = null) }
             val isNewVendor = knownVendors.value.none { it.equals(cleanVendor, ignoreCase = true) }
             val saved = persistScanRecord(
                 workspace = workspace,
-                brand = current.brandName,
-                product = current.productName,
-                productType = current.productType,
+                brand = current.brandName.ifBlank { finalProduct },
+                product = finalProduct,
+                productType = current.productType.ifBlank { finalProduct },
                 vendor = cleanVendor,
                 imageBase64 = current.imageBase64
             )
             saved.fold(
                 onSuccess = {
                     if (workspace.id.isNotBlank()) {
-                        VoiceVocabulary.learnCompany(appContext, workspace.id, current.brandName, current.brandName)
+                        VoiceVocabulary.learnCompany(appContext, workspace.id, current.brandName.ifBlank { finalProduct }, current.brandName.ifBlank { finalProduct })
                     }
                     _uiState.update { state ->
                         state.copy(
                             isSubmitting = false,
                             scanStatus = ScanUiStatus.Saved(
                                 imageBase64 = current.imageBase64,
-                                brandName = current.brandName,
-                                productName = current.productName,
-                                productType = current.productType,
+                                brandName = current.brandName.ifBlank { finalProduct },
+                                productName = finalProduct,
+                                productType = current.productType.ifBlank { finalProduct },
                                 vendorName = cleanVendor,
                                 isNewVendor = isNewVendor
                             ),
                             ttsSpeak = SpeechText.scanSavedReply(
                                 state.replyLanguage,
-                                current.productType,
+                                current.productType.ifBlank { finalProduct },
                                 cleanVendor,
                                 isNewVendor
                             )
@@ -1391,9 +1511,14 @@ class ShivamYadiViewModel(
             if (localMatch != null) {
                 chosen = localMatch
             } else {
+                // Same timeout-safety as the order vendor-ask: a slow AI never blocks the
+                // scan flow — the spoken name becomes the vendor instantly.
                 val ai = if (vendors.isNotEmpty()) {
                     try {
                         aiService.resolveVendorAnswer(raw, vendors)
+                    } catch (e: TimeoutCancellationException) {
+                        Log.w(VM_TAG, "scan vendor AI resolve timed out — using spoken name", e)
+                        null
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -1423,21 +1548,26 @@ class ShivamYadiViewModel(
         imageBase64: String
     ): Result<ProductMemory> {
         // Brand -> vendor mapping first so voice orders for this brand route automatically.
-        repository.saveCompanyMapping(
-            workspace = workspace,
-            companyName = brand,
-            vendorName = vendor,
-            actorName = currentUserName
-        )
-        return repository.saveProductMemory(
-            workspace = workspace,
-            companyName = brand,
-            productName = product,
-            productType = productType,
-            vendorName = vendor,
-            imageBase64 = imageBase64,
-            actorName = currentUserName
-        )
+        // Soft failure: the product memory itself is what must survive.
+        boundedRepoCall(timeoutMs = SCAN_PERSIST_TIMEOUT_MS, failMsg = "Mapping save slow") {
+            repository.saveCompanyMapping(
+                workspace = workspace,
+                companyName = brand,
+                vendorName = vendor,
+                actorName = currentUserName
+            )
+        }
+        return boundedRepoCall(timeoutMs = SCAN_PERSIST_TIMEOUT_MS, failMsg = "નેટવર્ક ધીમો છે. ફોટો સાચવવામાં નિષ્ફળ — ફરી પ્રયાસ કરો.") {
+            repository.saveProductMemory(
+                workspace = workspace,
+                companyName = brand,
+                productName = product,
+                productType = productType,
+                vendorName = vendor,
+                imageBase64 = imageBase64,
+                actorName = currentUserName
+            )
+        }
     }
 
     /** Retake: back to the live camera view after a rejected/saved/failed scan. */
@@ -1506,21 +1636,25 @@ class ShivamYadiViewModel(
 
             // Permanently save mapping if company wasn't mapped yet
             if (existingMap == null) {
-                repository.saveCompanyMapping(
+                boundedRepoCall(failMsg = "Network slow — mapping save nathi thayu.") {
+                    repository.saveCompanyMapping(
+                        workspace = workspace,
+                        companyName = cleanCompany,
+                        vendorName = resolvedVendor,
+                        actorName = currentUserName
+                    )
+                }
+            }
+
+            val res = boundedRepoCall(failMsg = "Network slow — order save nathi thayu. Retry karo.") {
+                repository.addOrAggregateOrderItems(
                     workspace = workspace,
-                    companyName = cleanCompany,
                     vendorName = resolvedVendor,
+                    lines = listOf(line),
+                    submissionId = submissionId,
                     actorName = currentUserName
                 )
             }
-
-            val res = repository.addOrAggregateOrderItems(
-                workspace = workspace,
-                vendorName = resolvedVendor,
-                lines = listOf(line),
-                submissionId = submissionId,
-                actorName = currentUserName
-            )
             res.fold(
                 onSuccess = {
                     _uiState.update {

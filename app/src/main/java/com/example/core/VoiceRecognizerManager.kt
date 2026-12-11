@@ -12,6 +12,13 @@ import android.util.Log
 
 private const val VOICE_TAG = "VoiceRecognizer"
 
+// Watchdog bounds: a healthy session keeps receiving RMS/partial callbacks so it is
+// never killed early; a silently-stalled OEM service is cut loose after 25s of total
+// radio silence (or 2 minutes hard cap for one continuous very long speech).
+private const val WATCHDOG_TICK_MS = 4_000L
+private const val WATCHDOG_IDLE_MS = 25_000L
+private const val WATCHDOG_TOTAL_MS = 120_000L
+
 class VoiceRecognizerManager(
     private val context: Context,
     private val onListeningChanged: (Boolean) -> Unit,
@@ -23,6 +30,55 @@ class VoiceRecognizerManager(
     private var speechRecognizer: SpeechRecognizer? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private var manualStopWatchdog: Runnable? = null
+
+    // ---- Session watchdog ----
+    // Some OEM speech services stall silently: no onResults, no onError, no callbacks at
+    // all — the mic used to pulse forever with zero response ("loader ghumta hi rehta
+    // hai, koi response nahi"). Every listener callback refreshes lastActivityMs; if NO
+    // callback arrives for WATCHDOG_IDLE_MS the session is force-finished with a friendly
+    // message, so the mic always becomes responsive again.
+    private var sessionWatchdog: Runnable? = null
+    @Volatile private var sessionStartMs = 0L
+    @Volatile private var lastActivityMs = 0L
+
+    private fun touchActivity() {
+        lastActivityMs = android.os.SystemClock.elapsedRealtime()
+    }
+
+    private fun armSessionWatchdog() {
+        val now = android.os.SystemClock.elapsedRealtime()
+        sessionStartMs = now
+        lastActivityMs = now
+        sessionWatchdog?.let { mainHandler.removeCallbacks(it) }
+        val watchdog = object : Runnable {
+            override fun run() {
+                if (terminalHandled) return
+                val current = android.os.SystemClock.elapsedRealtime()
+                val idleMs = current - lastActivityMs
+                val totalMs = current - sessionStartMs
+                if (idleMs > WATCHDOG_IDLE_MS || totalMs > WATCHDOG_TOTAL_MS) {
+                    Log.w(VOICE_TAG, "Session watchdog fired: idleMs=$idleMs totalMs=$totalMs")
+                    finishSession(
+                        notifyError = true,
+                        message = if (hasSpeechBegun) {
+                            "Could not hear clearly. Please speak again or type below."
+                        } else {
+                            "No speech detected. Tap the mic and speak clearly."
+                        }
+                    )
+                    return
+                }
+                mainHandler.postDelayed(this, WATCHDOG_TICK_MS)
+            }
+        }
+        sessionWatchdog = watchdog
+        mainHandler.postDelayed(watchdog, WATCHDOG_TICK_MS)
+    }
+
+    private fun disarmSessionWatchdog() {
+        sessionWatchdog?.let { mainHandler.removeCallbacks(it) }
+        sessionWatchdog = null
+    }
 
     @Volatile private var activeListening = false
     @Volatile private var terminalHandled = true
@@ -120,27 +176,37 @@ class VoiceRecognizerManager(
                 // app even though the tap itself was guarded. Wrap all of them in runCatching.
                 override fun onReadyForSpeech(params: Bundle?) {
                     runCatching {
+                        touchActivity()
                         activeListening = true
                         onListeningChanged(true)
                     }.onFailure { Log.e(VOICE_TAG, "onReadyForSpeech callback failed", it) }
                 }
 
                 override fun onBeginningOfSpeech() {
-                    runCatching { hasSpeechBegun = true }
+                    runCatching {
+                        touchActivity()
+                        hasSpeechBegun = true
+                    }
                 }
 
                 override fun onRmsChanged(rmsdB: Float) {
+                    // RMS fires constantly while the mic is healthy: it keeps the watchdog
+                    // fed so a genuinely long speech is never cut.
+                    touchActivity()
                     runCatching {
                         val normalized = ((rmsdB + 2f) / 12f).coerceIn(0f, 1f)
                         onRmsChanged(normalized)
                     }.onFailure { /* amplitude is cosmetic; never crash for it */ }
                 }
 
-                override fun onBufferReceived(buffer: ByteArray?) = Unit
+                override fun onBufferReceived(buffer: ByteArray?) {
+                    touchActivity()
+                }
 
                 override fun onEndOfSpeech() {
                     // Some devices fire onEndOfSpeech before onResults/onError; don't emit terminal state twice.
                     runCatching {
+                        touchActivity()
                         activeListening = false
                         onListeningChanged(false)
                         onRmsChanged(0f)
@@ -149,6 +215,7 @@ class VoiceRecognizerManager(
 
                 override fun onError(error: Int) {
                     if (terminalHandled) return
+                    touchActivity()
                     val message = when (error) {
                         SpeechRecognizer.ERROR_AUDIO -> "Microphone audio error. Please try again."
                         SpeechRecognizer.ERROR_CLIENT -> "Voice input was interrupted. Please tap mic and try again."
@@ -169,6 +236,7 @@ class VoiceRecognizerManager(
 
                 override fun onResults(results: Bundle?) {
                     if (terminalHandled) return
+                    touchActivity()
                     val spoken = try {
                         val matches = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         matches?.firstOrNull()?.trim().orEmpty()
@@ -186,6 +254,7 @@ class VoiceRecognizerManager(
                 }
                 override fun onPartialResults(partialResults: Bundle?) {
                     if (terminalHandled) return
+                    touchActivity()
                     runCatching {
                         val matches = partialResults?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                         val partial = matches?.firstOrNull()?.trim().orEmpty()
@@ -195,7 +264,9 @@ class VoiceRecognizerManager(
                     }.onFailure { /* partial text is cosmetic; never crash for it */ }
                 }
 
-                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+                override fun onEvent(eventType: Int, params: Bundle?) {
+                    touchActivity()
+                }
             })
 
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -222,6 +293,9 @@ class VoiceRecognizerManager(
                 putExtra(RecognizerIntent.EXTRA_PREFER_OFFLINE, false)
             }
             recognizer.startListening(intent)
+            // Mic must NEVER hang: if the OEM service stalls with no callbacks, the
+            // watchdog force-finishes the session and the user gets a clear message.
+            armSessionWatchdog()
         } catch (t: Throwable) {
             // SpeechRecognizer can throw framework-level errors (Error/RuntimeException subclasses)
             // on some OEM builds; never let a mic tap crash the app.
@@ -239,6 +313,7 @@ class VoiceRecognizerManager(
         activeListening = false
         awaitingManualResult = false
         hasSpeechBegun = false
+        disarmSessionWatchdog()
         manualStopWatchdog?.let { mainHandler.removeCallbacks(it) }
         manualStopWatchdog = null
         runCatching { onListeningChanged(false) }
@@ -254,6 +329,7 @@ class VoiceRecognizerManager(
 
     /** Hard-cancel an in-flight session before starting a new one (no destroy: keeps instance warm). */
     private fun cancelSessionInternal() {
+        disarmSessionWatchdog()
         manualStopWatchdog?.let { mainHandler.removeCallbacks(it) }
         manualStopWatchdog = null
         activeListening = false
@@ -271,6 +347,7 @@ class VoiceRecognizerManager(
         activeListening = false
         awaitingManualResult = false
         hasSpeechBegun = false
+        disarmSessionWatchdog()
         manualStopWatchdog?.let { mainHandler.removeCallbacks(it) }
         manualStopWatchdog = null
         runCatching {

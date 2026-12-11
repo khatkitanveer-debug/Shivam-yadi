@@ -24,8 +24,8 @@ private const val AI_TAG = "VoiceCommandAiService"
 // FAST HYBRID: the AI is a helper, never a roadblock. Staff spoken commands must get a
 // reply in a couple of seconds in EVERY case, so the AI gets a tight deadline and the
 // local/heuristic path answers instantly whenever AI misses it.
-private const val PRIMARY_TIMEOUT_MS = 5_000L
-private const val FALLBACK_TIMEOUT_MS = 6_000L
+private const val PRIMARY_TIMEOUT_MS = 4_000L
+private const val FALLBACK_TIMEOUT_MS = 5_000L
 private const val VENDOR_RESOLVE_TIMEOUT_MS = 5_000L
 
 private val TRANSIENT_HTTP_STATUS_REGEX = Regex("\\b(?:429|503|504)\\b")

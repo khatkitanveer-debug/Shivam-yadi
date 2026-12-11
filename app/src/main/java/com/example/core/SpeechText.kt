@@ -254,4 +254,16 @@ object SpeechText {
             else -> "Yeh $productType kaunse vendor se aata hai? Naam boliye ya likhiye."
         }
     }
+
+    /**
+     * Spoken line when the AI scan could not run (offline / quota / slow): the photo is
+     * NOT lost — staff types the product name + vendor and the scan still saves.
+     */
+    fun scanManualFallbackReply(language: String): String {
+        return when (language) {
+            LANG_GUJARATI -> "સ્કેન થઈ નથી. પ્રોડક્ટનું નામ અને વેન્ડર લખીને સાચવો, ફોટો સાથે રહેશે."
+            LANG_HINDI -> "स्कैन नहीं हुआ. प्रोडक्ट का नाम और वेंडर लिखकर सेव करें, फोटो साथ रहेगा."
+            else -> "Scan nahi hua. Product name aur vendor likhkar save karo — photo saath rahega."
+        }
+    }
 }

@@ -890,7 +890,7 @@ private fun AuthenticatedShivamApp(
                     voiceManager.stopListening()
                 }
             },
-            onConfirmVendor = { vendor -> viewModel.confirmScanVendor(vendor) },
+            onConfirmVendor = { vendor, product -> viewModel.confirmScanVendor(vendor, product) },
             onRetake = { viewModel.resetScanToReady() },
             onClose = {
                 voiceManager.stopListening()

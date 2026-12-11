@@ -16,7 +16,11 @@ import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 
 private const val SCAN_TAG = "ProductScanAiService"
-private const val SCAN_TIMEOUT_MS = 12_000L
+// FAST SCAN: primary model gets a tight deadline; on any failure a lighter model gets
+// one more short attempt. The caller falls back to manual entry if both miss — the
+// scan flow always reaches a terminal state within ~10s.
+private const val SCAN_PRIMARY_TIMEOUT_MS = 5_000L
+private const val SCAN_FALLBACK_TIMEOUT_MS = 4_500L
 
 /**
  * AI vision inspection for the camera scan flow. A captured KB-size JPEG is checked for:
@@ -63,8 +67,16 @@ class ProductScanAiService {
     )
 
     private val model: GenerativeModel by lazy {
-        Firebase.ai.generativeModel(
-            modelName = "gemini-2.5-flash",
+        buildScanModel("gemini-2.5-flash")
+    }
+
+    private val liteModel: GenerativeModel by lazy {
+        buildScanModel("gemini-2.5-flash-lite")
+    }
+
+    private fun buildScanModel(modelName: String): GenerativeModel {
+        return Firebase.ai.generativeModel(
+            modelName = modelName,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = scanSchema
@@ -104,8 +116,10 @@ class ProductScanAiService {
     }
 
     /**
-     * Runs the vision scan on a compressed (KB-size) JPEG. Throws on timeout/unavailable —
-     * callers degrade gracefully with a friendly retry message.
+     * Runs the vision scan on a compressed (KB-size) JPEG. Primary model first with a
+     * tight deadline; a lighter model gets one retry for transient hiccups (quota rush,
+     * overload, weak network). Throws only after BOTH attempts fail — the ViewModel
+     * then switches to the manual product-name fallback so the flow never dead-ends.
      */
     suspend fun scanProductImage(imageBase64: String): ProductScanResult {
         if (imageBase64.isBlank()) throw IllegalArgumentException("Empty scan image")
@@ -118,12 +132,28 @@ class ProductScanAiService {
                     "any readable brand on the packaging, and a clean product name."
             )
         }
-        return withTimeout(SCAN_TIMEOUT_MS) {
-            val response = model.generateContent(request)
-            val json = response.text.orEmpty().trim()
-            if (json.isBlank()) throw IllegalStateException("AI returned an empty scan response")
-            parseResult(json)
+        // Attempt 1: primary vision model.
+        try {
+            return withTimeout(SCAN_PRIMARY_TIMEOUT_MS) {
+                val response = model.generateContent(request)
+                finishScan(response.text)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(SCAN_TAG, "primary scan model failed; trying lite fallback", e)
         }
+        // Attempt 2: lite model (fast, generous free quota).
+        return withTimeout(SCAN_FALLBACK_TIMEOUT_MS) {
+            val response = liteModel.generateContent(request)
+            finishScan(response.text)
+        }
+    }
+
+    private fun finishScan(rawText: String?): ProductScanResult {
+        val json = rawText.orEmpty().trim()
+        if (json.isBlank()) throw IllegalStateException("AI returned an empty scan response")
+        return parseResult(json)
     }
 
     private fun parseResult(json: String): ProductScanResult {

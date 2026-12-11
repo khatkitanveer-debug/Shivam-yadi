@@ -112,7 +112,7 @@ fun CameraScanOverlay(
     onCaptured: (ByteArray) -> Unit,
     onSpeakVendorAnswer: () -> Unit,
     onTextTyped: () -> Unit,
-    onConfirmVendor: (String) -> Unit,
+    onConfirmVendor: (vendorName: String, productName: String) -> Unit,
     onRetake: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -196,19 +196,29 @@ fun CameraScanOverlay(
                     }
                 }
 
-                Spacer(modifier = Modifier.weight(1f))
+                // ---- MIDDLE REGION (status cards) ----
+                // Weighted + scrollable: whatever cards show (scan spinner, error,
+                // vendor-ask with keyboard open) they scroll inside this region — the
+                // capture button below can NEVER be pushed below the screen edge again.
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Spacer(modifier = Modifier.weight(1f, fill = false))
 
-                cameraError?.let { message ->
-                    ScanStateCard(accent = ShivamDangerCoral) {
-                        Text(
-                            text = message,
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            color = ShivamSilverBright,
-                            textAlign = TextAlign.Center
-                        )
+                    cameraError?.let { message ->
+                        ScanStateCard(accent = ShivamDangerCoral) {
+                            Text(
+                                text = message,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = ShivamSilverBright,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(12.dp))
                     }
-                    Spacer(modifier = Modifier.height(12.dp))
-                }
 
                 // ---- RESULT / STATE CARDS ----
                 when (val status = scanStatus) {
@@ -304,46 +314,52 @@ fun CameraScanOverlay(
                         onRetake = onRetake
                     )
                 }
+                Spacer(modifier = Modifier.height(4.dp))
+                }
 
                 // ---- CAPTURE BUTTON (ready state only) ----
-                val captureEnabled = scanStatus is ScanUiStatus.Ready && cameraError == null
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 18.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Surface(
-                        onClick = {
-                            val capture = imageCapture
-                            if (captureEnabled && capture != null) {
-                                capturePhoto(
-                                    capture,
-                                    captureExecutor,
-                                    onCaptured = onCaptured,
-                                    onFailed = { cameraError = "ફોટો ખેંચાયો નથી. ફરી પ્રયાસ કરો." }
+                // Only shown while the live camera is ready to shoot. Error / vendor-ask
+                // cards carry their own buttons (retry / save / cancel), so the capture
+                // button never fights for space or gets clipped off-screen.
+                if (scanStatus is ScanUiStatus.Ready && cameraError == null) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Surface(
+                            onClick = {
+                                val capture = imageCapture
+                                if (capture != null) {
+                                    capturePhoto(
+                                        capture,
+                                        captureExecutor,
+                                        onCaptured = onCaptured,
+                                        onFailed = { cameraError = "ફોટો ખેંચાયો નથી. ફરી પ્રયાસ કરો." }
+                                    )
+                                }
+                            },
+                            shape = CircleShape,
+                            color = ShivamAccentCyan,
+                            border = BorderStroke(3.dp, Color.White.copy(alpha = 0.75f)),
+                            shadowElevation = 12.dp,
+                            modifier = Modifier
+                                .size(78.dp)
+                                .testTag("scan_capture_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PhotoCamera,
+                                    contentDescription = "Capture product photo",
+                                    tint = ShivamOnAccent,
+                                    modifier = Modifier.size(32.dp)
                                 )
                             }
-                        },
-                        enabled = captureEnabled,
-                        shape = CircleShape,
-                        color = if (captureEnabled) ShivamAccentCyan else ShivamSurfaceElevated,
-                        border = BorderStroke(3.dp, Color.White.copy(alpha = 0.75f)),
-                        shadowElevation = 12.dp,
-                        modifier = Modifier
-                            .size(78.dp)
-                            .alpha(if (captureEnabled) 1f else 0.55f)
-                            .testTag("scan_capture_button")
-                    ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                            Icon(
-                                imageVector = Icons.Rounded.PhotoCamera,
-                                contentDescription = "Capture product photo",
-                                tint = if (captureEnabled) ShivamOnAccent else ShivamSilverMuted,
-                                modifier = Modifier.size(32.dp)
-                            )
                         }
                     }
+                } else {
+                    Spacer(modifier = Modifier.height(10.dp))
                 }
             }
         }
@@ -529,10 +545,16 @@ private fun ScanVendorAskCard(
     isListening: Boolean,
     onSpeakVendorAnswer: () -> Unit,
     onTextTyped: () -> Unit,
-    onConfirmVendor: (String) -> Unit,
+    onConfirmVendor: (vendorName: String, productName: String) -> Unit,
     onRetake: () -> Unit
 ) {
     var vendorInput by remember(status.imageBase64) { mutableStateOf("") }
+    // Product name is editable: pre-filled with the AI's detected name, blank in the
+    // manual fallback so staff types what the photo shows. Confirm always saves what
+    // is in the field — the AI guess is only a suggestion, never gospel.
+    var productNameInput by remember(status.imageBase64) {
+        mutableStateOf(if (status.aiFailed) "" else status.productName.ifBlank { status.productType })
+    }
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
 
@@ -540,8 +562,10 @@ private fun ScanVendorAskCard(
     LaunchedEffect(status.imageBase64) {
         kotlinx.coroutines.delay(350)
         runCatching {
-            focusRequester.requestFocus()
-            keyboard?.show()
+            if (status.aiFailed) {
+                focusRequester.requestFocus()
+                keyboard?.show()
+            }
         }
     }
 
@@ -555,10 +579,15 @@ private fun ScanVendorAskCard(
     ) {
         Column(
             verticalArrangement = Arrangement.spacedBy(10.dp),
-            modifier = Modifier
-                .padding(16.dp)
-                .verticalScroll(rememberScrollState())
+            modifier = Modifier.padding(16.dp)
         ) {
+            if (status.aiFailed) {
+                Text(
+                    text = "સ્કેન થઈ નથી — નામ અને વેન્ડર લખીને સાચવો. ફોટો સાથે સાચવાશે.",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = ShivamWarningAmber
+                )
+            }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 ScanThumbnail(status.imageBase64)
                 Spacer(modifier = Modifier.width(12.dp))
@@ -569,7 +598,7 @@ private fun ScanVendorAskCard(
                         color = ShivamSilverBright
                     )
                     Text(
-                        text = "આ ${status.productType} કયા વેન્ડર પાસેથી આવે છે?",
+                        text = if (status.aiFailed) "આ ફોટો કયા વેન્ડર પાસેની છે?" else "આ ${status.productType} કયા વેન્ડર પાસેથી આવે છે?",
                         style = MaterialTheme.typography.bodySmall,
                         color = ShivamSilverMid
                     )
@@ -599,6 +628,19 @@ private fun ScanVendorAskCard(
                     color = if (isListening) ShivamDangerCoral else ShivamSilverBright
                 )
             }
+
+            OutlinedTextField(
+                value = productNameInput,
+                onValueChange = {
+                    productNameInput = it.take(120)
+                },
+                label = { Text("પ્રોડક્ટનું નામ") },
+                singleLine = true,
+                colors = shivamTextFieldColors(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("scan_product_input")
+            )
 
             OutlinedTextField(
                 value = vendorInput,
@@ -640,8 +682,8 @@ private fun ScanVendorAskCard(
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Button(
-                    onClick = { onConfirmVendor(vendorInput) },
-                    enabled = !isSubmitting && vendorInput.isNotBlank(),
+                    onClick = { onConfirmVendor(vendorInput, productNameInput) },
+                    enabled = !isSubmitting && vendorInput.isNotBlank() && productNameInput.isNotBlank(),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = ShivamAccentCyan,
                         contentColor = ShivamOnAccent
